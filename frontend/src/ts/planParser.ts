@@ -334,13 +334,17 @@ export function parseWorkout(raw: string): ParsedWorkout {
   if (intervals.length) {
     subBits.push(intervals.map(formatInterval).join(", "));
   }
-  if (paceTargets.length) {
-    const p = paceTargets[0];
-    subBits.push(`@ ${p.lo}${p.hi ? "-" + p.hi : ""} /${p.unit}`);
-  } else if (powerTargets.length) {
-    const w = powerTargets[0];
-    subBits.push(`@ ${w.lo}${w.hi ? "-" + w.hi : ""} W`);
-  }
+  // The tile shows the lead session's own target: watts on a ride, pace on a
+  // run or swim. Taking the first pace anywhere put a brick run's pace under
+  // "Long Bike".
+  const leadText = lead?.text ?? text;
+  const leadPace = extractPaces(leadText)[0];
+  const leadPower = extractPower(leadText)[0];
+  const paceBit = leadPace ? `@ ${leadPace.lo}${leadPace.hi ? "-" + leadPace.hi : ""} /${leadPace.unit}` : "";
+  const powerBit = leadPower ? `@ ${leadPower.lo}${leadPower.hi ? "-" + leadPower.hi : ""} W` : "";
+  const target = primary === "bike" ? powerBit || paceBit : paceBit || powerBit;
+  if (target) subBits.push(target);
+
   // Strength and band work are extra sessions, so the tile always names them,
   // even when an interval or pace line already fills it.
   const tileLabel = (s: Segment) => s.label.replace(/^Strength Day\s+/i, "Strength ");
@@ -350,6 +354,11 @@ export function parseWorkout(raw: string): ParsedWorkout {
   const addOns = rest.filter(isAddOn);
   if (!subBits.length && others.length) {
     subBits.push(others.map((s) => s.label).join(" + "));
+  } else {
+    // A second sport after the target line (a brick run after the ride) still
+    // gets named; more of the same sport (strides after a run) doesn't.
+    const extra = others.filter((s) => s.discipline !== primary);
+    if (extra.length) subBits.push(extra.map((s) => `+ ${s.label}`).join(" "));
   }
   if (addOns.length) {
     subBits.push(addOns.map((s) => `+ ${tileLabel(s)}`).join(" "));

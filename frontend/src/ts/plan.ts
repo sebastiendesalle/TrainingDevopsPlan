@@ -500,11 +500,14 @@ function paceBlock(w: ParsedWorkout): string {
 
   const rows: string[] = [];
 
+  // On a ride day a run pace belongs to the brick run, which is set in minutes.
+  const brick = w.primary === "bike";
+
   w.paceTargets.forEach((p) => {
     const unit = p.unit === "km" ? "/km" : "/100m";
     let note = "";
     // For a run with a known distance, a pace target implies a finish time.
-    if (p.unit === "km" && w.runKm > 0) {
+    if (p.unit === "km" && w.runKm > 0 && !brick) {
       const lo = paceToSeconds(p.lo) * w.runKm;
       const hi = paceToSeconds(p.hi ?? p.lo) * w.runKm;
       note =
@@ -514,7 +517,7 @@ function paceBlock(w: ParsedWorkout): string {
     }
     rows.push(
       detailRow(
-        p.unit === "km" ? "Target pace" : "Target swim pace",
+        p.unit === "km" ? (brick ? "Brick run pace" : "Target pace") : "Target swim pace",
         `${p.lo}${p.hi ? `–${p.hi}` : ""} ${unit}`,
         note
       )
