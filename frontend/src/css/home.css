@@ -200,6 +200,37 @@
   transition: width 0.8s ease;
 }
 
+/* Load vs the last 3 weeks (the lab's +23% rule) */
+.load-check {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.load-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background-color: var(--border);
+}
+.load-check.tone-ok .load-fill { background-color: var(--good); }
+.load-check.tone-near .load-fill { background-color: var(--warn); }
+.load-check.tone-over .load-fill { background-color: var(--bad); }
+.load-check.tone-over .prog-head b { color: var(--bad); }
+.load-tick {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 12px;
+  background-color: var(--text-dim);
+  transform: translateX(-1px);
+}
+.load-tick.is-aim { background-color: var(--good); }
+.load-tick.is-limit { background-color: var(--bad); }
+.load-note { font-size: 0.72rem; color: var(--text-faint); margin-top: 0.4rem; }
+
+
 /* ── Form + recent ─────────────────────────────────────────── */
 .home-split {
   display: grid;

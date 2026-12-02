@@ -16,6 +16,7 @@ import {
 import {
   type Activity,
   type HrZone,
+  type Lap,
   sportConfig,
   normalizeType,
   formatDuration,
@@ -35,10 +36,17 @@ import {
   isoDay,
   addDays,
 } from "./activityMetrics";
-import { ATHLETE, LAB_TEST } from "./athlete";
-import { loadActivities } from "./dataSource";
+import { ATHLETE, LAB_TEST, pctOfFtp, powerZoneFor } from "./athlete";
+import { loadActivities, loadLaps } from "./dataSource";
 import { planData } from "./planData";
-import { DAY_KEYS, parsePlanDate, type TrainingWeek } from "./planParser";
+import {
+  DAY_KEYS,
+  parsePlanDate,
+  parseWorkout,
+  formatInterval,
+  zonesLabel,
+  type TrainingWeek,
+} from "./planParser";
 
 Chart.register(
   LineController,
@@ -178,7 +186,14 @@ function renderActivities(activities: Activity[]) {
     row.tabIndex = 0;
 
     const speedDisplay = formatSpeedForType(activity.avg_speed, type);
-    const hr = activity.avg_hr ? `${activity.avg_hr} bpm` : "--";
+    const runZone = type === "running" ? hrZoneFor(activity.avg_hr) : null;
+    const hr = activity.avg_hr
+      ? `${
+          runZone
+            ? `<span class="zt-dot" style="background-color:${runZone.color}" title="${runZone.short} · ${zoneHrText(runZone)}"></span>`
+            : ""
+        }${activity.avg_hr} bpm`
+      : "--";
 
     const isDistancePR = prs.longestDistance.get(type) === activity.id;
     const isPacePR = prs.fastestPace.get(type) === activity.id;
@@ -517,6 +532,166 @@ function hrZoneBlock(activity: Activity): string {
     }<span class="lg-thr">thresholds ${LAB_TEST.aerobic.hr} · ${LAB_TEST.anaerobic.hr}</span></div>`;
 }
 
+// ── Power (rides with the power meter) ───────────────────────
+
+function powerBlock(activity: Activity): string {
+  if (normalizeType(activity.type) !== "cycling" || !activity.avg_power) return "";
+  const avg = activity.avg_power;
+  const np = activity.norm_power ?? 0;
+  const best20 = activity.max20_power ?? 0;
+  const zone = powerZoneFor(np || avg);
+  const row = (label: string, value: string, note: string) =>
+    `<div class="compare-row"><span class="cl">${label}</span><span class="cv">${value}</span><span class="cn">${note}</span></div>`;
+
+  const rows = [
+    row("Average", `${Math.round(avg)} W`, `${Math.round(pctOfFtp(avg))}% of FTP`),
+    np
+      ? row(
+          "Normalised",
+          `${Math.round(np)} W`,
+          `${Math.round(pctOfFtp(np))}% of FTP · <span class="zt-dot" style="background-color:${zone.color}"></span>Z${zone.zone} ${zone.label}`
+        )
+      : "",
+    best20 ? row("Best 20 min", `${Math.round(best20)} W`, `${Math.round(pctOfFtp(best20))}% of FTP`) : "",
+  ].join("");
+
+  // On the plan's FTP test day, do the test's sum: FTP = 0.95 × best 20 min.
+  const planned = plannedByDay.get(isoDay(new Date(activity.start_time))) ?? "";
+  const test =
+    best20 && /FTP\s+TEST/i.test(planned)
+      ? `<p class="ftp-result">FTP test: 0.95 × ${Math.round(best20)} W = <b>${Math.round(
+          best20 * 0.95
+        )} W</b>. The app uses ${ATHLETE.ftpWatts} W, so its zones and watt targets change once the new FTP goes in.</p>`
+      : "";
+
+  return `
+    <div class="section-header">Power · FTP ${ATHLETE.ftpWatts} W</div>
+    ${test}
+    <div class="compare-list">${rows}</div>`;
+}
+
+// ── Laps (runs) ──────────────────────────────────────────────
+//
+// Garmin laps every km unless the lap button is pressed or a workout step
+// ends. On a day the plan has reps, laps about as long as a rep (and
+// faster than easy pace) are taken as the reps and checked against the
+// planned pace; a zone block is checked by each lap's heart rate.
+
+let lapsToken = 0;
+
+function lapPace(l: Lap): number {
+  return l.avg_speed && l.avg_speed > 0 ? 1000 / l.avg_speed : 0;
+}
+
+async function renderLaps(activity: Activity) {
+  const token = ++lapsToken;
+  const el = document.getElementById("lap-block");
+  if (!el) return;
+  const laps = await loadLaps(activity.id);
+  // Another activity may have been opened while this one loaded.
+  if (token !== lapsToken || !document.body.contains(el)) return;
+
+  if (!laps.length) {
+    el.innerHTML =
+      activity.laps_fetched === false
+        ? `<div class="section-header">Laps</div><p class="drawer-note">This run's laps haven't come in from Garmin yet. They sync a batch an hour, newest runs first.</p>`
+        : "";
+    return;
+  }
+
+  const rows = laps
+    .map((l) => {
+      const zone = l.avg_hr ? hrZoneFor(l.avg_hr) : null;
+      const pace = lapPace(l);
+      return `<tr>
+        <td>${l.lap_index}</td>
+        <td>${l.distance_m ? (l.distance_m / 1000).toFixed(2) : "--"}</td>
+        <td>${l.duration_sec ? formatClock(l.duration_sec) : "--"}</td>
+        <td>${pace ? formatClock(pace) : "--"}</td>
+        <td>${
+          zone ? `<span class="zt-dot" style="background-color:${zone.color}" title="${zone.short}"></span>` : ""
+        }${l.avg_hr ?? "--"}${l.max_hr ? `<span class="lap-max"> / ${l.max_hr}</span>` : ""}</td>
+        <td>${l.avg_cadence ? Math.round(l.avg_cadence) : "--"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  el.innerHTML = `
+    <div class="section-header">Laps</div>
+    ${lapCheck(activity, laps)}
+    <div class="lap-wrap"><table class="lap-table">
+      <thead><tr><th>#</th><th>km</th><th>Time</th><th>/km</th><th>HR</th><th>spm</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
+// What the plan asked for that day, held against the laps.
+function lapCheck(activity: Activity, laps: Lap[]): string {
+  const planned = plannedByDay.get(isoDay(new Date(activity.start_time)));
+  if (!planned) return "";
+  const run = parseWorkout(planned).segments.find((s) => s.run);
+  if (!run?.run) return "";
+
+  const row = (label: string, value: string, note: string) =>
+    `<div class="compare-row"><span class="cl">${label}</span><span class="cv">${value}</span><span class="cn">${note}</span></div>`;
+  const easyFast = ZONES.find((z) => z.key === "2a")!.fast; // 6:31, the fast end of easy
+
+  // Reps with a pace: "4x4min @ 4:50-5:10 /km".
+  const rep = run.intervals.find((i) => i.pace && i.pace.unit === "km");
+  if (rep && rep.pace) {
+    const n = parseFloat(rep.amount);
+    const unit = rep.amount.replace(/^[\d.]+/, "");
+    const toSec = (p: string) => p.split(":").reduce((m, x) => m * 60 + Number(x), 0);
+    const lo = toSec(rep.pace.lo);
+    const hi = toSec(rep.pace.hi ?? rep.pace.lo);
+    const fits = (l: Lap) => {
+      const pace = lapPace(l);
+      if (!pace || pace >= easyFast) return false;
+      if (unit === "min" && l.duration_sec) return l.duration_sec > n * 60 * 0.75 && l.duration_sec < n * 60 * 1.3;
+      if (unit === "s" && l.duration_sec) return l.duration_sec > n * 0.75 && l.duration_sec < n * 1.3;
+      const km = unit === "km" ? n : unit === "m" ? n / 1000 : 0;
+      return !!km && !!l.distance_m && Math.abs(l.distance_m / 1000 - km) < km * 0.15;
+    };
+    const reps = laps.filter(fits);
+    const target = `${rep.pace.lo}–${rep.pace.hi ?? rep.pace.lo} /km`;
+    if (!reps.length) {
+      return `<p class="drawer-note lap-hint">The plan had ${formatInterval(rep)} at ${target}. Your laps are per km, so the reps can't be picked out: press lap at the start and end of each rep (or run it as a Garmin workout) and they'll show here.</p>`;
+    }
+    const tags = reps
+      .map((l) => {
+        const p = lapPace(l);
+        const tone = p >= lo && p <= hi ? "on" : Math.abs(p - (p < lo ? lo : hi)) <= 5 ? "near" : "off";
+        return `<span class="rep-tag is-${tone}">${formatClock(p)}</span>`;
+      })
+      .join("");
+    const avgPace = median(reps.map(lapPace));
+    const hrs = reps.map((l) => l.max_hr ?? l.avg_hr ?? 0).filter(Boolean);
+    return `<div class="compare-list lap-check">${row(
+      `Reps · ${formatInterval(rep)}`,
+      `${reps.length} × ~${formatClock(avgPace)} /km`,
+      `target ${target}${hrs.length ? ` · max HR in the reps ${Math.max(...hrs)}` : ""}`
+    )}</div><p class="rep-tags">${tags}</p>`;
+  }
+
+  // A block in a zone: "25 min @ Z3", read off each lap's heart rate.
+  const block = run.run.hr.find((t) => /block$/.test(t.label));
+  if (block) {
+    const lo = Math.min(...block.zones.map((z) => z.lo));
+    const hi = Math.max(...block.zones.map((z) => z.hi));
+    const inZone = laps.filter((l) => l.avg_hr && l.avg_hr >= lo && l.avg_hr < hi);
+    const km = inZone.reduce((s, l) => s + (l.distance_m ?? 0), 0) / 1000;
+    const sec = inZone.reduce((s, l) => s + (l.duration_sec ?? 0), 0);
+    return `<div class="compare-list lap-check">${row(
+      `${block.label} · ${zonesLabel(block.zones)}`,
+      inZone.length ? `${formatDuration(sec)} in ${zonesLabel(block.zones)}` : `none in ${zonesLabel(block.zones)}`,
+      inZone.length
+        ? `${inZone.length} laps · ${km.toFixed(1)} km at ${formatClock((sec / km) || 0)} /km · ${lo}–${hi} bpm`
+        : `no lap averaged ${lo}–${hi} bpm`
+    )}</div>`;
+  }
+  return "";
+}
+
 function plannedBlock(activity: Activity): string {
   const day = isoDay(new Date(activity.start_time));
   const text = plannedByDay.get(day);
@@ -543,7 +718,8 @@ function metricGrid(activity: Activity): string {
   if (type === "running" && activity.avg_cadence && activity.avg_cadence > 0)
     cells.push(["Cadence", `${Math.round(activity.avg_cadence)} spm`]);
   cells.push(["Relative effort", String(Math.round(trimp(activity)))]);
-  if (cals > 0) cells.push(["Est. calories", `~${cals}`]);
+  if (activity.calories && activity.calories > 0) cells.push(["Calories", String(Math.round(activity.calories))]);
+  else if (cals > 0) cells.push(["Est. calories", `~${cals}`]);
 
   return `<div class="metric-grid">${cells
     .map(
@@ -585,6 +761,8 @@ function openDrawer(activity: Activity) {
     </div>
     ${metricGrid(activity)}
     ${hrZoneBlock(activity)}
+    ${powerBlock(activity)}
+    ${type === "running" ? `<div id="lap-block"></div>` : ""}
     ${plannedBlock(activity)}
     ${comparisonRows(activity)}
     ${
@@ -592,7 +770,7 @@ function openDrawer(activity: Activity) {
         ? `<p class="drawer-note">Treadmill run: indoors the watch only estimates pace, so this run stays out of the pace comparisons and charts.</p>`
         : byZone
         ? `<div class="section-header">Pace by heart-rate zone</div>
-    <p class="drawer-note zone-intro">Each run sits in the zone of its average heart rate (zones from your lab test, ${labDate()}). Same zone means the same effort, so a faster pace there is real progress. The Z2 easy line shows your aerobic threshold moving. Lines are the monthly median.</p>
+    <p class="drawer-note zone-intro">Each run sits in the zone of its average heart rate (zones from your lab test, ${labDate()}). Same zone means the same effort, so a faster pace there is real progress. The Z2 easy line shows your aerobic threshold moving. Lines are a 6-week rolling median.</p>
     <div class="drawer-chart tall"><canvas id="drawer-chart-canvas"></canvas></div>
     <div id="zone-chips" class="zone-chips"></div>
     <div id="zone-trends" class="compare-list"></div>`
@@ -607,6 +785,7 @@ function openDrawer(activity: Activity) {
   } ${weekPeers.length === 1 ? "activity" : "activities"}).</p>
   `;
 
+  if (type === "running") void renderLaps(activity);
   if (byZone) renderZonePaceChart(activity);
   else if (!treadmill) renderComparisonChart(activity);
 
@@ -780,22 +959,17 @@ function median(values: number[]): number {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-// One point per month (the median of that month's runs, placed mid-month);
-// months with a single run are skipped as too noisy.
-function monthlyMedians(runs: ZoneRun[]): { x: number; y: number }[] {
-  const months = new Map<string, number[]>();
-  runs.forEach((r) => {
-    const d = new Date(r.t);
-    const key = `${d.getFullYear()}-${d.getMonth()}`;
-    months.set(key, [...(months.get(key) ?? []), r.pace]);
-  });
-  return [...months.entries()]
-    .filter(([, paces]) => paces.length >= 2)
-    .map(([key, paces]) => {
-      const [y, m] = key.split("-").map(Number);
-      return { x: new Date(y, m, 15).getTime(), y: median(paces) };
-    })
-    .sort((a, b) => a.x - b.x);
+// One point a week: the median of the runs in the 6 weeks up to it, once
+// there are at least 3. A month with two odd runs can't make it jump.
+const ROLL_DAYS = 42;
+
+function rollingMedians(runs: ZoneRun[], start: number, end: number): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let t = start; t <= end; t += 7 * DAY_MS) {
+    const recent = runs.filter((r) => r.t > t - ROLL_DAYS * DAY_MS && r.t <= t);
+    if (recent.length >= 3) out.push({ x: t, y: median(recent.map((r) => r.pace)) });
+  }
+  return out;
 }
 
 // First of every other month across the window, for the x-axis.
@@ -911,7 +1085,8 @@ function renderZonePaceChart(activity: Activity) {
     if (!sparse) {
       datasets.push({
         label: `${z.short} trend`,
-        data: monthlyMedians(inZone),
+        data: rollingMedians(inZone, start, end),
+        spanGaps: 14 * DAY_MS, // a break of over two weeks breaks the line
         borderColor: z.color,
         borderWidth: z.key === own.key ? 3 : 1.5,
         pointRadius: 0,

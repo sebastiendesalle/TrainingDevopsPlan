@@ -1,5 +1,9 @@
-import type { Activity } from "./activityMetrics";
+import type { Activity, Lap } from "./activityMetrics";
 import { normalizeType } from "./activityMetrics";
+
+// Under 40 bpm isn't a heart rate, it's a missing strap (a virtual ride
+// once logged an average of 2). Treat it as no heart rate at all.
+const MIN_REAL_HR = 40;
 
 export async function loadActivities(): Promise<Activity[]> {
   const res = await fetch("/api/activities");
@@ -7,5 +11,27 @@ export async function loadActivities(): Promise<Activity[]> {
   const rows = (await res.json()) as Activity[];
   // The sport is normalised ("treadmill_running" counts as running); Garmin's
   // own type stays in raw_type for what still needs it (treadmill pace).
-  return rows.map((a) => ({ ...a, raw_type: a.type, type: normalizeType(a.type) }));
+  return rows.map((a) => {
+    const hrOk = a.avg_hr >= MIN_REAL_HR;
+    return {
+      ...a,
+      raw_type: a.type,
+      type: normalizeType(a.type),
+      avg_hr: hrOk ? a.avg_hr : 0,
+      max_hr: hrOk && a.max_hr && a.max_hr >= MIN_REAL_HR ? a.max_hr : null,
+    };
+  });
+}
+
+// Laps per run, synced from Garmin a batch at a time. Optional data: an
+// error or an empty list just means no lap view yet.
+export async function loadLaps(activityId?: string | number): Promise<Lap[]> {
+  try {
+    const url = activityId === undefined ? "/api/laps" : `/api/laps?activity_id=${encodeURIComponent(String(activityId))}`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    return (await res.json()) as Lap[];
+  } catch {
+    return [];
+  }
 }

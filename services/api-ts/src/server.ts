@@ -33,6 +33,34 @@ app.get("/api/activities", async (req: Request, res: Response) => {
   }
 });
 
+// laps per run: all of them (compact), or one activity's with ?activity_id=
+app.get("/api/laps", async (req: Request, res: Response) => {
+  const id = req.query.activity_id;
+  if (id !== undefined && !/^\d+$/.test(String(id))) {
+    res.status(400).json({ error: "activity_id must be a number" });
+    return;
+  }
+  try {
+    const result = id
+      ? await pool.query(
+          "SELECT * FROM activity_laps WHERE activity_id = $1 ORDER BY lap_index",
+          [String(id)]
+        )
+      : await pool.query(
+          "SELECT activity_id, lap_index, distance_m, duration_sec, avg_speed, avg_hr FROM activity_laps ORDER BY activity_id, lap_index"
+        );
+    res.json(result.rows);
+  } catch (err: any) {
+    // The worker creates the table on its first run after a deploy.
+    if (err?.code === "42P01") {
+      res.json([]);
+      return;
+    }
+    console.error("API: Error querying laps", err);
+    res.status(500).json({ error: "internal server error" });
+  }
+});
+
 // get plan
 app.get("/api/plan", (req: Request, res: Response) => {
   try {

@@ -269,6 +269,21 @@ html { scroll-padding-top: calc(var(--top-h, 0px) + 0.75rem); }
   line-height: 1.5;
 }
 
+/* A run's zone as a small coloured chip (plan tiles, week strip, today, log) */
+.zone-mini {
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.35;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  color: var(--zc);
+  background-color: color-mix(in srgb, var(--zc) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--zc) 45%, transparent);
+  vertical-align: 0.05em;
+  white-space: nowrap;
+}
+
 /* bpm labels under a heart-rate zone bar (log and plan drawers) */
 .zone-ticks { position: relative; height: 0.95rem; margin-bottom: 0.3rem; }
 .zone-ticks span {

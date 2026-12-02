@@ -10,7 +10,9 @@ import {
   raceName,
   type ParsedWorkout,
   type TrainingWeek,
+  type ZoneChip,
 } from "./planParser";
+import { ONTRACX } from "./athlete";
 import { SESSIONS } from "./strengthData";
 import { blockFor, esc, isLightDay, sessionKeyIn } from "./strengthView";
 import {
@@ -83,6 +85,11 @@ function fmtHours(min: number): string {
   return h > 0 ? `${h}h${m ? String(m).padStart(2, "0") : ""}` : `${m} min`;
 }
 
+// The run's zone as a small coloured chip; the bpm sit in its tooltip.
+function chipHtml(c: ZoneChip): string {
+  return `<span class="zone-mini" style="--zc:${c.color}" title="${esc(c.title)}">${esc(c.label)}</span>`;
+}
+
 function pills(w: ParsedWorkout): string {
   return w.disciplines
     .filter((d) => d !== "rest")
@@ -153,7 +160,13 @@ function renderToday() {
     <span class="panel-label">Today</span>
     ${w.isRest ? "" : `<div class="today-pills">${pills(w)}</div>`}
     <h2 class="today-title">${esc(w.isRest ? "Rest day" : w.headline)}</h2>
-    ${w.sub ? `<p class="today-sub">${esc(w.sub)}</p>` : ""}
+    ${
+      w.chip
+        ? `<p class="today-sub">${chipHtml(w.chip)} ${esc(w.chip.bpm)}${w.sub ? ` · ${esc(w.sub)}` : ""}</p>`
+        : w.sub
+        ? `<p class="today-sub">${esc(w.sub)}</p>`
+        : ""
+    }
     ${strength ? `<p class="today-strength">Strength: ${esc(strength)}</p>` : ""}
     ${
       done.length
@@ -269,7 +282,11 @@ function renderWeek() {
       }">
           <span class="wk-top"><span class="wk-day">${DAY_KEYS[i]} ${d.date.getDate()}</span><span class="wk-dots">${dots}</span></span>
           <span class="wk-title">${esc(w.isRest ? "Rest" : w.headline)}</span>
-          ${w.sub ? `<span class="wk-sub">${esc(w.sub)}</span>` : ""}
+          ${
+            w.chip || w.sub
+              ? `<span class="wk-sub">${w.chip ? chipHtml(w.chip) + " " : ""}${esc(w.sub ?? "")}</span>`
+              : ""
+          }
           ${status}
         </a>`;
     })
@@ -349,8 +366,77 @@ function renderProgress(week: PlanWeek | null) {
     : "";
   const missing = activities ? "" : `<p class="home-note">Activities unavailable right now, showing the plan only.</p>`;
 
-  el.innerHTML = `<div class="prog-grid">${bars.join("")}</div>${extraNote}${missing}`;
+  el.innerHTML = `<div class="prog-grid">${bars.join("")}</div>${loadCheck(weeks.indexOf(week))}${extraNote}${missing}`;
   animateBars(el);
+}
+
+// ── Load check: the lab's weekly build rule ──────────────────
+// OnTracx (2 Dec 2026): a week's running shouldn't go more than 23% over
+// the average of the 3 weeks before it. That's what muscles can take in
+// theory, so the plan aims for about 10%. Past weeks count what was run,
+// this week what's done plus what's still planned, later weeks the plan.
+
+const LOAD_AIM = 0.1;
+
+function ranKm(acts: Activity[]): number {
+  return acts.filter((a) => normalizeType(a.type) === "running").reduce((s, a) => s + a.distance_km, 0);
+}
+
+function weekLoadKm(i: number): number {
+  const w = weeks[i];
+  const end = addDays(w.start, 7);
+  if (end <= TODAY) {
+    return ranKm((activities ?? []).filter((a) => {
+      const d = startOfDay(new Date(a.start_time));
+      return d >= w.start && d < end;
+    }));
+  }
+  if (w.start > TODAY) return w.runKm;
+  return w.days.reduce((s, d) => {
+    const ran = ranKm(byDay.get(d.key) ?? []);
+    const done = d.date < TODAY || (d.key === TODAY_KEY && ran > 0);
+    return s + (done ? ran : d.workout.runKm);
+  }, 0);
+}
+
+function loadCheck(i: number): string {
+  if (i < 3 || !activities) return "";
+  const avg = [i - 3, i - 2, i - 1].map(weekLoadKm).reduce((s, x) => s + x, 0) / 3;
+  if (avg <= 0) return "";
+
+  const w = weeks[i];
+  const km = weekLoadKm(i);
+  const pct = km / avg - 1;
+  const limit = ONTRACX.weeklyBuildMaxPct / 100;
+  const tone = pct > limit ? "over" : pct > LOAD_AIM ? "near" : "ok";
+  const verdict =
+    tone === "over"
+      ? `over the lab's +${ONTRACX.weeklyBuildMaxPct}%`
+      : tone === "near"
+      ? "above the ~10% aim"
+      : "within the ~10% aim";
+  const what = addDays(w.start, 7) <= TODAY ? "run" : w.start > TODAY ? "planned" : "done + still planned";
+  const scale = Math.max(km, avg * (1 + limit)) * 1.08;
+  const at = (x: number) => Math.min(100, (x / scale) * 100).toFixed(1);
+
+  return `
+    <div class="load-check tone-${tone}">
+      <div class="prog-head"><span>Load vs last 3 weeks</span><span><b>${pct >= 0 ? "+" : ""}${Math.round(
+    pct * 100
+  )}%</b> · ${verdict}</span></div>
+      <div class="load-track">
+        <div class="prog-fill load-fill" data-pct="${at(km)}"></div>
+        <span class="load-tick" style="left:${at(avg)}%" title="3-week average"></span>
+        <span class="load-tick is-aim" style="left:${at(avg * (1 + LOAD_AIM))}%" title="+10% aim"></span>
+        <span class="load-tick is-limit" style="left:${at(avg * (1 + limit))}%" title="lab limit +${
+    ONTRACX.weeklyBuildMaxPct
+  }%"></span>
+      </div>
+      <p class="load-note">${km.toFixed(1)} km ${what} · 3-week average ${avg.toFixed(1)} km · lab limit ${(
+    avg *
+    (1 + limit)
+  ).toFixed(1)} km</p>
+    </div>`;
 }
 
 // Bars start empty and fill in, so a change of week reads as movement.

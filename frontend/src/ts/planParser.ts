@@ -87,6 +87,7 @@ export interface Segment {
   paces: PaceTarget[];
   run?: RunDetail;
   key?: string; // the short target line a tile shows for this segment
+  chipZones?: RunZone[]; // the zone a tile's chip shows (runs only)
 }
 
 export interface ParsedWorkout {
@@ -107,6 +108,16 @@ export interface ParsedWorkout {
   hrTarget?: string; // an explicit "HR 165-172" in the text (older weeks)
   headline: string;
   sub?: string;
+  // A run day's zone at a glance: "Z4" in orange, "Z2" in green. The point
+  // of the session (reps, a block), otherwise the zone of the run itself.
+  chip?: ZoneChip;
+}
+
+export interface ZoneChip {
+  label: string;
+  color: string;
+  title: string; // "Z2 easy · 140–154 bpm"
+  bpm: string; // "140–154 bpm"
 }
 
 // ── Plan rows ────────────────────────────────────────────────
@@ -244,6 +255,25 @@ export function zonesBpm(zones: RunZone[]): string {
   const lo = Math.min(...zones.map((z) => z.lo));
   const hi = Math.max(...zones.map((z) => z.hi));
   return lo > 0 ? `${lo}–${hi} bpm` : `<${hi} bpm`;
+}
+
+// "Z2" (both halves read as Z2), "Z2 steady", "Z3–4"; coloured by the
+// hardest zone in it.
+function zoneChip(zones: RunZone[]): ZoneChip {
+  const first = zones[0];
+  const last = zones[zones.length - 1];
+  const allZ2 = zones.every((z) => z.zone === 2);
+  const label =
+    zones.length === 1
+      ? first.key === "2a"
+        ? "Z2"
+        : first.short
+      : allZ2
+      ? "Z2"
+      : `Z${first.zone}–${last.zone}`;
+  const color = allZ2 ? first.color : last.color;
+  const bpm = zonesBpm(zones).replace(/^</, "under ");
+  return { label, color, title: `${zonesLabel(zones)} · ${bpm}`, bpm };
 }
 
 function typicalPace(zones: RunZone[]): number {
@@ -419,6 +449,7 @@ interface RunParse {
   run?: RunDetail;
   key?: string;
   paceForKm?: number; // sec/km to turn minutes into km
+  chipZones?: RunZone[];
 }
 
 function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse {
@@ -516,13 +547,11 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
       .map((i) => `${formatInterval(i)} @ ${paceText(i.pace!)}`)
       .join(", ");
   } else if (block) {
-    key = `${block.minutes} min ${zonesLabel(block.zones)} ${zonesBpm(block.zones)}`;
+    key = `${block.minutes} min block`;
   } else if (finish) {
     key = `last ${finish.label.replace(/^Last /, "")} @ ${paceText(finish)}`;
   } else if (whole) {
     key = `@ ${paceText(whole)}`;
-  } else if (named) {
-    key = `${zonesLabel(named)} ${zonesBpm(named)}`;
   } else if (intervals.length) {
     key = intervals.map(formatInterval).join(", ");
   }
@@ -530,7 +559,20 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
   const paces = [...repPaces, ...(finish ? [finish] : []), ...wholePaces];
   const paceForKm = whole ? paceMid(whole) : named && named[0].key !== "2a" ? typicalPace(named) : undefined;
 
-  return { intervals, paces, run: { hr, jogMin: jogEach || undefined, estimate }, key, paceForKm };
+  const chipZones = repPaces.length
+    ? zonesOfPace(repPaces[0])
+    : block
+    ? block.zones
+    : named ?? (whole ? zonesOfPace(whole) : easy);
+
+  return {
+    intervals,
+    paces,
+    run: { hr, jogMin: jogEach || undefined, estimate },
+    key,
+    paceForKm,
+    chipZones: chipZones.length ? chipZones : undefined,
+  };
 }
 
 // ── Public API ───────────────────────────────────────────────
@@ -551,11 +593,12 @@ export function parseWorkout(raw: string): ParsedWorkout {
     let paces: PaceTarget[] = [];
     let run: RunDetail | undefined;
     let key: string | undefined;
+    let chipZones: RunZone[] | undefined;
 
     if (discipline === "run") {
       const isBrick = /^\s*Brick\s+Run\b/i.test(s);
       const parsed = parseRun(s, distanceKm, isBrick);
-      ({ intervals, paces, run, key } = parsed);
+      ({ intervals, paces, run, key, chipZones } = parsed);
       if (distanceKm === 0 && durationMin > 0) {
         distanceKm = parsed.paceForKm
           ? (durationMin * 60) / parsed.paceForKm
@@ -592,7 +635,7 @@ export function parseWorkout(raw: string): ParsedWorkout {
       }
     }
 
-    return { discipline, text: s, label, distanceKm, durationMin, intervals, paces, run, key };
+    return { discipline, text: s, label, distanceKm, durationMin, intervals, paces, run, key, chipZones };
   });
 
   const disciplines = [...new Set(segments.map((s) => s.discipline))];
@@ -654,6 +697,7 @@ export function parseWorkout(raw: string): ParsedWorkout {
     hrTarget: extractHr(text),
     headline,
     sub: subBits.join(" · ") || undefined,
+    chip: lead?.chipZones ? zoneChip(lead.chipZones) : undefined,
   };
 }
 

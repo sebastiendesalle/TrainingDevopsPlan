@@ -23,7 +23,6 @@ import {
   normalizeType,
   formatDuration,
   formatPace,
-  paceMinPerKm,
   trimp,
   riegelTime,
   fitnessSeries,
@@ -37,10 +36,14 @@ import {
   formatClock,
   zoneHrText,
   zonePaceText,
+  hrZoneFor,
+  isTreadmill,
+  type Lap,
 } from "./activityMetrics";
 import {
   ATHLETE,
   LAB_TEST,
+  type RunZone,
   ONTRACX,
   RUN_ZONES,
   SPEED_ONLY_ZONES,
@@ -50,7 +53,9 @@ import {
   impactPerKm,
   leftRightPct,
 } from "./athlete";
-import { loadActivities } from "./dataSource";
+import { loadActivities, loadLaps } from "./dataSource";
+import { planData } from "./planData";
+import { DAY_KEYS, parsePlanDate, type TrainingWeek } from "./planParser";
 
 Chart.register(
   BarController,
@@ -295,14 +300,40 @@ function renderPRCards(activities: Activity[]) {
 
 // ── Athlete profile ──────────────────────────────────────────
 
-function renderAthlete() {
+function renderAthlete(activities: Activity[]) {
   const wkg = wattsPerKg();
   const rating = ftpRating(wkg);
+  // The latest ride on one of the plan's FTP test days: its best 20 minutes
+  // is the test. (An ordinary ride's best 20 minutes says nothing about FTP.)
+  const testDays = new Set<string>();
+  (planData as { MainPlan: TrainingWeek[] }).MainPlan.forEach((row) => {
+    const start = parsePlanDate(row["Week Start"]);
+    if (!start) return;
+    DAY_KEYS.forEach((k, i) => {
+      if (/FTP\s+TEST/i.test(row[k])) testDays.add(isoDay(addDays(start, i)));
+    });
+  });
+  const test = activities
+    .filter(
+      (a) =>
+        normalizeType(a.type) === "cycling" &&
+        (a.max20_power ?? 0) > 0 &&
+        testDays.has(isoDay(new Date(a.start_time)))
+    )
+    .sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime())[0];
+  const best20 = test?.max20_power ?? 0;
 
   document.getElementById("athlete-cards")!.innerHTML = `
     <div class="stat-card accent-warn">
       <div class="stat-label">Cycling FTP</div>
       <div class="stat-value">${ATHLETE.ftpWatts} W</div>
+      ${
+        best20
+          ? `<div class="pr-meta">test ${shortDate(new Date(test!.start_time))}: 0.95 × ${Math.round(
+              best20
+            )} W = ${Math.round(best20 * 0.95)} W</div>`
+          : ""
+      }
     </div>
     <div class="stat-card">
       <div class="stat-label">Power to weight</div>
@@ -665,127 +696,258 @@ function renderWeeklyChart(activities: Activity[]) {
   });
 }
 
-// ── Pace over time ───────────────────────────────────────────
+// ── Easy-run pace at the same heart rate ─────────────────────
+//
+// Runs that averaged 140–154 bpm (Z2 easy, from the lab) are the same
+// effort, so their pace over time shows the aerobic threshold moving: the
+// coach wants it from 65% towards 80% of max speed. Treadmill runs are left
+// out (the watch only estimates their pace). A point a week, each the
+// median of the runs in the 6 weeks up to it.
 
-function renderPaceChart(activities: Activity[]) {
-  const runs = activities
-    .filter((a) => isRun(a) && a.avg_speed > 0)
-    .sort(
-      (a, b) =>
-        new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
-    );
+const DAY_MS = 86_400_000;
+const ROLL_DAYS = 42;
 
-  new Chart(document.getElementById("pace-chart") as HTMLCanvasElement, {
-    type: "line",
-    data: {
-      labels: runs.map((a) => new Date(a.start_time).toLocaleDateString("en-BE")),
-      datasets: [
-        {
-          label: "Pace",
-          data: runs.map((a) => +paceMinPerKm(a.avg_speed).toFixed(3)),
-          borderColor: C.accent,
-          backgroundColor: "rgba(108,140,255,0.1)",
-          tension: 0.3,
-          pointRadius: 2,
-          fill: true,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            label: (ctx: TooltipItem<"line">) => {
-              const total = (ctx.parsed.y ?? 0) * 60;
-              return `${Math.floor(total / 60)}:${Math.floor(total % 60)
-                .toString()
-                .padStart(2, "0")} /km`;
-            },
-          },
-        },
-      },
-      scales: {
-        x: { ticks: { color: C.text, maxTicksLimit: 8 }, grid: { color: C.grid } },
-        y: {
-          reverse: true,
-          ticks: {
-            color: C.text,
-            callback: (val: string | number) => {
-              const sec = (val as number) * 60;
-              return `${Math.floor(sec / 60)}:${Math.floor(sec % 60)
-                .toString()
-                .padStart(2, "0")}`;
-            },
-          },
-          grid: { color: C.grid },
-          title: { display: true, text: "min/km", color: C.text },
-        },
-      },
-    },
-  });
+interface PacePoint {
+  t: number;
+  pace: number; // sec / km
 }
 
-// ── HR trend ─────────────────────────────────────────────────
+function zoneRuns(activities: Activity[], z: RunZone): PacePoint[] {
+  return activities
+    .filter(
+      (a) =>
+        isRun(a) &&
+        !isTreadmill(a) &&
+        a.avg_speed > 0 &&
+        a.distance_km >= 3 &&
+        a.avg_hr >= z.lo &&
+        a.avg_hr < z.hi
+    )
+    .map((a) => ({ t: new Date(a.start_time).getTime(), pace: 1000 / a.avg_speed }))
+    .filter((r) => r.pace >= 210 && r.pace <= 570); // no walk breaks or GPS glitches
+}
 
-function renderHRChart(activities: Activity[]) {
-  const runs = activities
-    .filter((a) => isRun(a) && a.avg_hr > 0)
-    .sort(
-      (a, b) =>
-        new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
-    );
+function median(values: number[]): number {
+  const v = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
 
-  new Chart(document.getElementById("hr-chart") as HTMLCanvasElement, {
+function rollingPace(runs: PacePoint[], start: number, end: number): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let t = start; t <= end; t += 7 * DAY_MS) {
+    const recent = runs.filter((r) => r.t > t - ROLL_DAYS * DAY_MS && r.t <= t);
+    if (recent.length >= 3) out.push({ x: t, y: median(recent.map((r) => r.pace)) });
+  }
+  return out;
+}
+
+// The rolling value nearest a moment, or null when there's none close by.
+function paceAround(series: { x: number; y: number }[], t: number): number | null {
+  const near = series.filter((p) => Math.abs(p.x - t) <= 14 * DAY_MS);
+  if (!near.length) return null;
+  return near.reduce((best, p) => (Math.abs(p.x - t) < Math.abs(best.x - t) ? p : best)).y;
+}
+
+function monthTicks(start: number, end: number): number[] {
+  const d = new Date(start);
+  const ticks: number[] = [];
+  for (let m = new Date(d.getFullYear(), d.getMonth() + 1, 1); m.getTime() <= end; m.setMonth(m.getMonth() + 1)) {
+    ticks.push(m.getTime());
+  }
+  return ticks.length > 7 ? ticks.filter((_, i) => i % 2 === 0) : ticks;
+}
+
+function renderEasyPaceChart(activities: Activity[]) {
+  const easy = RUN_ZONES.find((z) => z.key === "2a")!;
+  const steady = RUN_ZONES.find((z) => z.key === "2b")!;
+  const end = Date.now();
+  const start = end - 365 * DAY_MS;
+  const easyRuns = zoneRuns(activities, easy);
+  const easyLine = rollingPace(easyRuns, start, end);
+  const steadyLine = rollingPace(zoneRuns(activities, steady), start, end);
+
+  new Chart(document.getElementById("easy-pace-chart") as HTMLCanvasElement, {
     type: "line",
     data: {
-      labels: runs.map((a) => new Date(a.start_time).toLocaleDateString("en-BE")),
       datasets: [
         {
-          label: "Avg HR",
-          data: runs.map((a) => a.avg_hr),
-          borderColor: C.bad,
-          backgroundColor: "rgba(255,107,107,0.1)",
+          label: "Z2 easy runs",
+          data: easyRuns.filter((r) => r.t >= start).map((r) => ({ x: r.t, y: r.pace })),
+          showLine: false,
+          pointRadius: 2.5,
+          pointBackgroundColor: "rgba(128,207,128,0.35)",
+          pointBorderWidth: 0,
+        },
+        {
+          label: `${steady.short}`,
+          data: steadyLine,
+          borderColor: steady.color,
+          borderWidth: 1.5,
+          pointRadius: 0,
           tension: 0.3,
-          pointRadius: 2,
-          fill: true,
+          spanGaps: 14 * DAY_MS,
+        },
+        {
+          label: `${easy.short}`,
+          data: easyLine,
+          borderColor: easy.color,
+          borderWidth: 3,
+          pointRadius: 0,
+          tension: 0.3,
+          spanGaps: 14 * DAY_MS,
         },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: { mode: "nearest", intersect: false },
       plugins: {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            label: (ctx: TooltipItem<"line">) => `${ctx.parsed.y ?? 0} bpm`,
+            title: (items) => (items.length ? shortDate(new Date((items[0].raw as { x: number }).x)) : ""),
+            label: (ctx) => `${ctx.dataset.label}: ${formatClock((ctx.raw as { y: number }).y)} /km`,
           },
         },
       },
       scales: {
-        x: { ticks: { color: C.text, maxTicksLimit: 8 }, grid: { color: C.grid } },
-        y: {
-          ticks: { color: C.text },
+        x: {
+          type: "linear",
+          min: start,
+          max: end,
+          afterBuildTicks: (axis) => {
+            axis.ticks = monthTicks(start, end).map((value) => ({ value }));
+          },
+          ticks: {
+            color: C.text,
+            callback: (v) => {
+              const d = new Date(Number(v));
+              return d.toLocaleDateString("en-BE", d.getMonth() === 0 ? { month: "short", year: "2-digit" } : { month: "short" });
+            },
+          },
           grid: { color: C.grid },
-          title: { display: true, text: "bpm", color: C.text },
+        },
+        y: {
+          reverse: true,
+          ticks: { color: C.text, callback: (v) => formatClock(Number(v)) },
+          grid: { color: C.grid },
+          title: { display: true, text: "min / km", color: C.text },
         },
       },
     },
   });
+
+  const now = paceAround(easyLine, end);
+  const half = paceAround(easyLine, end - 182 * DAY_MS);
+  const year = paceAround(easyLine, start + 21 * DAY_MS);
+  const bits = [
+    now ? `last 6 weeks ${formatClock(now)} /km` : "",
+    half ? `6 months ago ${formatClock(half)}` : "",
+    year ? `a year ago ${formatClock(year)}` : "",
+  ].filter(Boolean);
+  document.getElementById("easy-pace-note")!.textContent =
+    (bits.length ? `Z2 easy pace: ${bits.join(" · ")}. ` : "") +
+    "Faster at the same heart rate means your aerobic threshold is moving up. Treadmill runs are left out.";
+}
+
+// ── Running time by zone, per week ───────────────────────────
+//
+// Each lap's time goes to the zone of its own average heart rate, so the
+// hard part of an interval run counts as hard; runs whose laps haven't
+// synced yet count as one block at their average.
+
+function renderZoneTimeChart(activities: Activity[], laps: Lap[]) {
+  const keys = lastNWeekKeys(16);
+  const lapsOf = new Map<string, Lap[]>();
+  laps.forEach((l) => {
+    const k = String(l.activity_id);
+    lapsOf.set(k, [...(lapsOf.get(k) ?? []), l]);
+  });
+
+  const minutes = new Map(keys.map((k) => [k, new Map(RUN_ZONES.map((z) => [z.key, 0]))]));
+  let fromLaps = 0;
+  let runs = 0;
+  activities.filter(isRun).forEach((a) => {
+    const week = minutes.get(mondayKey(new Date(a.start_time)));
+    if (!week) return;
+    runs++;
+    const own = lapsOf.get(String(a.id));
+    if (own?.length) fromLaps++;
+    const parts = own?.length
+      ? own.map((l) => ({ hr: l.avg_hr ?? 0, sec: l.duration_sec ?? 0 }))
+      : [{ hr: a.avg_hr, sec: a.duration_sec }];
+    parts.forEach((p) => {
+      const z = hrZoneFor(p.hr);
+      if (z) week.set(z.key, week.get(z.key)! + p.sec / 60);
+    });
+  });
+
+  new Chart(document.getElementById("zone-time-chart") as HTMLCanvasElement, {
+    type: "bar",
+    data: {
+      labels: keys.map((k) => shortDate(new Date(k + "T00:00:00"))),
+      datasets: RUN_ZONES.map((z) => ({
+        label: z.short,
+        data: keys.map((k) => Math.round(minutes.get(k)!.get(z.key)!)),
+        backgroundColor: z.color,
+        stack: "zones",
+        borderRadius: 2,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {
+          display: true,
+          position: "bottom",
+          labels: { color: C.text, boxWidth: 10, boxHeight: 10, font: { size: 11 } },
+        },
+        tooltip: {
+          callbacks: {
+            label: (ctx: TooltipItem<"bar">) => `${ctx.dataset.label}: ${ctx.parsed.y ?? 0} min`,
+          },
+        },
+      },
+      scales: {
+        x: { stacked: true, ticks: { color: C.text, maxTicksLimit: 8 }, grid: { color: C.grid } },
+        y: {
+          stacked: true,
+          beginAtZero: true,
+          ticks: { color: C.text },
+          grid: { color: C.grid },
+          title: { display: true, text: "minutes", color: C.text },
+        },
+      },
+    },
+  });
+
+  // Share at Z2 or easier over the last 4 weeks: the coach wants most here.
+  const last4 = keys.slice(-4);
+  const total = last4.reduce((s, k) => s + [...minutes.get(k)!.values()].reduce((a, b) => a + b, 0), 0);
+  const easyMin = last4.reduce(
+    (s, k) => s + RUN_ZONES.filter((z) => z.zone <= 2).reduce((a, z) => a + minutes.get(k)!.get(z.key)!, 0),
+    0
+  );
+  document.getElementById("zone-time-note")!.textContent =
+    (total > 0 ? `Last 4 weeks: ${Math.round((easyMin / total) * 100)}% of your running time at Z2 or easier. ` : "") +
+    (fromLaps < runs
+      ? `Laps used for ${fromLaps} of ${runs} runs; the rest count at their average heart rate until their laps sync.`
+      : "Each lap counts in the zone of its own heart rate.");
 }
 
 // ── Main ─────────────────────────────────────────────────────
 
 async function main() {
   try {
-    const activities = await loadActivities();
+    // Laps are optional: without them the zone chart uses run averages.
+    const [activities, laps] = await Promise.all([loadActivities(), loadLaps()]);
 
     renderYTD(activities);
     renderPRCards(activities);
-    renderAthlete();
+    renderAthlete(activities);
     renderLab();
     renderConsistency(activities);
     renderFitnessChart(activities);
@@ -793,8 +955,8 @@ async function main() {
     renderSportChart(activities);
     renderWeeklyChart(activities);
     renderPredictionCards(activities);
-    renderPaceChart(activities);
-    renderHRChart(activities);
+    renderEasyPaceChart(activities);
+    renderZoneTimeChart(activities, laps);
     renderMonthly(activities);
   } catch (err) {
     const el = document.getElementById("status-container");

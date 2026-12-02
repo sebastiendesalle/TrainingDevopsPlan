@@ -90,17 +90,23 @@
       </section>
 
       <section class="stats-section">
-        <h2 class="section-header">Pace Over Time — Running</h2>
+        <h2 class="section-header">Easy-Run Pace at the Same Heart Rate</h2>
         <div class="chart-container">
-          <canvas id="pace-chart"></canvas>
+          <canvas id="easy-pace-chart"></canvas>
         </div>
+        <p class="chart-legend">
+          <span class="lg" style="color:#80cf80">Z2 easy (140–154 bpm)</span>
+          <span class="lg" style="color:#c4d65c">Z2 steady (154–162 bpm)</span>
+        </p>
+        <p id="easy-pace-note" class="chart-note"></p>
       </section>
 
       <section class="stats-section">
-        <h2 class="section-header">Heart Rate Trend — Running</h2>
+        <h2 class="section-header">Running Time by Zone (last 16 weeks)</h2>
         <div class="chart-container">
-          <canvas id="hr-chart"></canvas>
+          <canvas id="zone-time-chart"></canvas>
         </div>
+        <p id="zone-time-note" class="chart-note"></p>
       </section>
 
       <section class="stats-section">

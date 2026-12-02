@@ -14,7 +14,27 @@ export interface Activity {
   // Synced from Garmin since Dec 2026; null where Garmin has none.
   max_hr?: number | null;
   avg_cadence?: number | null; // steps per minute, runs only
+  calories?: number | null; // Garmin's own, heart-rate based
+  avg_power?: number | null; // watts, rides with the power meter
+  norm_power?: number | null;
+  max20_power?: number | null; // best 20 minutes
+  laps_fetched?: boolean | null;
   raw_type?: string; // Garmin's type before normalising, set on load
+}
+
+// One lap (a split) of a run, as Garmin recorded it: every km by default,
+// or wherever the lap button was pressed or a workout step ended.
+export interface Lap {
+  activity_id: string | number;
+  lap_index: number;
+  distance_m: number | null;
+  duration_sec: number | null;
+  avg_speed: number | null;
+  avg_hr: number | null;
+  max_hr?: number | null;
+  avg_cadence?: number | null;
+  avg_power?: number | null;
+  intensity?: string | null;
 }
 
 export type MetricMode = "pace" | "speed" | "swim" | "none";

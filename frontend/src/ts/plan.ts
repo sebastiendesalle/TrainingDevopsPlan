@@ -440,7 +440,17 @@ function renderDayTile(week: WeekModel, day: DayModel): string {
         <span class="day-dots">${dots}</span>
       </span>
       <span class="day-title">${esc(w.headline)}</span>
-      ${w.sub ? `<span class="day-sub">${esc(w.sub)}</span>` : ""}
+      ${
+        w.chip || w.sub
+          ? `<span class="day-sub">${
+              w.chip
+                ? `<span class="zone-mini" style="--zc:${w.chip.color}" title="${esc(w.chip.title)}">${esc(
+                    w.chip.label
+                  )}</span> `
+                : ""
+            }${esc(w.sub ?? "")}</span>`
+          : ""
+      }
     </button>`;
 }
 
