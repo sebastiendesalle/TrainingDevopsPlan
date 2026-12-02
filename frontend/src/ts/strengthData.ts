@@ -300,7 +300,7 @@ const DAY_B: Session = {
     {
       id: "single-leg-calf-raise",
       name: "Single-leg calf raise",
-      cue: "On a step or slant board holding about 15 kg (20% of body weight). Heel low, rise high, squeeze 2 s at the top.",
+      cue: "On a step or slant board holding about 16 kg (20% of body weight). Heel low, rise high, squeeze 2 s at the top.",
       dose: {
         light: "2 × 8 / side, body weight",
         build: "3 × 10 / side",
@@ -415,7 +415,7 @@ export const MOBILITY: Routine = {
 export const RULES: string[] = [
   "Leave about 2 reps in the tank. When every set feels easy, add 2–5 kg next time.",
   "Light days (deload, recovery, exam and taper weeks, or marked light in the plan): 2 sets at about 70%, no Nordics or hops.",
-  "Calf check: the morning after Day B, do 10 single-leg calf raises per side. Stiffer or sorer than usual? Skip the hops next time and repeat last week's weights.",
+  "Calf check: the morning after Day B, do 10 single-leg calf raises per side. Stiffer or sorer than usual? Run that day's session easy (Z2) instead of hard, skip the hops next time and repeat last week's weights.",
   "Left leg first on every single-leg exercise. The right side does the same reps, never more.",
   "Pain up to 3/10 that has settled by the next morning is fine. Sharper pain, numbness or tingling: stop that exercise and get it checked.",
   "Combined days: run or bike first, then lift. With a swim, lift first and swim after.",

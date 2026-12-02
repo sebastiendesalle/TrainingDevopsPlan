@@ -112,16 +112,29 @@ th[data-sort].sort-desc::after { content: " ↓"; opacity: 1; }
   background-color: #fff;
   transform: translateX(-1px);
 }
-.zone-ticks { position: relative; height: 0.95rem; margin-bottom: 0.3rem; }
-.zone-ticks span {
-  position: absolute;
-  transform: translateX(-50%);
-  font-size: 0.64rem;
-  color: var(--text-faint);
-}
-.zone-ticks span:first-child { transform: none; }
-.zone-ticks span:last-child { transform: translateX(-100%); }
 .zone-caption { font-size: 0.8rem; color: var(--text-dim); }
+.zone-caption b { color: var(--text); font-weight: 600; }
+/* Lab thresholds: dark notches cut into the bar. */
+.zone-threshold {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 10px;
+  background-color: var(--bg);
+  transform: translateX(-1px);
+}
+/* Max HR: a dotted marker next to the solid average one. */
+.zone-marker.is-max {
+  width: 0;
+  background-color: transparent;
+  border-left: 2px dotted rgba(255, 255, 255, 0.8);
+}
+.zone-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 0.8rem; margin-top: 0.15rem; font-size: 0.74rem; }
+.zone-legend span { display: inline-flex; align-items: center; gap: 0.3rem; }
+.zone-legend span::before { content: ""; width: 0; height: 11px; }
+.zone-legend .lg-avg::before { border-left: 2px solid #fff; }
+.zone-legend .lg-max::before { border-left: 2px dotted rgba(255, 255, 255, 0.8); }
+.zone-legend .lg-thr::before { width: 2px; background-color: var(--bg); outline: 1px solid var(--border-strong); }
 
 /* What the plan said that day */
 .plan-note {

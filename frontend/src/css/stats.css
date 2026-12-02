@@ -114,6 +114,82 @@
 .lg-atl { color: var(--bad); }
 .lg-tsb { color: var(--good); }
 
+/* Running lab test */
+#lab-cards .stat-card { flex: 1 1 150px; }
+#lab-cards .lab-card { flex: 2 1 230px; }
+.lab-goal { margin-top: 0.6rem; }
+.lab-goal-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background-color: var(--surface-2);
+  margin-bottom: 0.3rem;
+}
+.lab-goal-fill { height: 100%; border-radius: 3px; background-color: var(--good); }
+.lab-goal-mark {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 12px;
+  background-color: var(--text);
+  transform: translateX(-1px);
+}
+
+.lab-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 1.1rem 0 0.45rem;
+}
+.lab-table-wrap {
+  overflow-x: auto;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.lab-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.lab-table th {
+  text-align: left;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.lab-table td {
+  padding: 0.45rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  color: var(--text);
+}
+.lab-table tr:last-child td { border-bottom: none; }
+.lab-table b { font-weight: 650; margin-right: 0.35rem; }
+.lab-dim { color: var(--text-faint); font-size: 0.74rem; }
+.lab-zone-label { color: var(--text-dim); }
+.lab-zone-label.is-only { color: var(--text); }
+
+/* Phones: the lab names go, labels stack, so the pace column stays in view. */
+@media (max-width: 560px) {
+  .lab-table .lab-name { display: none; }
+  .lab-table th, .lab-table td { padding: 0.45rem 0.55rem; white-space: normal; }
+  .lab-table td:first-child { white-space: nowrap; }
+  .lab-zone-label:not(.is-only) { display: block; font-size: 0.7rem; color: var(--text-faint); margin-left: calc(8px + 0.45rem); }
+  .lab-aside { display: block; }
+}
+.lab-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 0.45rem;
+  vertical-align: 0.05em;
+}
+
 /* Two-up layout */
 .split-2 {
   display: grid;

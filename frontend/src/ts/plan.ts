@@ -11,18 +11,33 @@ import {
   DISCIPLINES,
   type DayKey,
   type TrainingWeek,
+  zonesLabel,
   type ParsedWorkout,
   type Discipline,
   type PowerTarget,
+  type PaceTarget,
+  type HrTarget,
+  type Segment,
 } from "./planParser";
 import { planDayExtra } from "./strengthView";
-import { ATHLETE, pctOfFtp, powerZoneFor, POWER_ZONES } from "./athlete";
+import {
+  ATHLETE,
+  LAB_TEST,
+  RUN_ZONES,
+  pctOfFtp,
+  powerZoneFor,
+  POWER_ZONES,
+  type RunZone,
+} from "./athlete";
 import {
   type Activity,
   sportConfig,
   normalizeType,
   formatDuration,
+  formatClock,
   formatSpeedForType,
+  zonesHrText,
+  zonePaceText,
   isoDay,
   startOfDay,
   addDays,
@@ -495,41 +510,157 @@ function powerBlock(targets: PowerTarget[]): string {
     ${rows}`;
 }
 
-function paceBlock(w: ParsedWorkout): string {
-  if (!w.paceTargets.length && !w.speedTargets.length && !w.hrTarget) return "";
+// ── Targets: paces, heart rates and the whole-run estimate ───
+//
+// Each pace says what it's for. Rep paces and last-km paces only cover part
+// of the run, so they're labelled as such and never turned into a finish
+// time; the whole session gets its own estimate instead.
 
+function paceValue(p: PaceTarget): string {
+  return `${p.lo}${p.hi ? `–${p.hi}` : ""} /${p.unit}`;
+}
+
+// The pace guide of a span of zones, from the lab.
+function zonesPaceText(zones: RunZone[]): string {
+  const fasts = zones.map((z) => z.fast).filter((f) => f > 0);
+  const fast = fasts.length ? Math.min(...fasts) : 0;
+  const slow = zones.some((z) => !z.slow) ? 0 : Math.max(...zones.map((z) => z.slow));
+  return zonePaceText({ fast, slow });
+}
+
+function zoneValue(zones: RunZone[]): string {
+  return `${zonesLabel(zones)} · ${zonesHrText(zones)}`;
+}
+
+function fmtMinutes(min: number): string {
+  const m = Math.round(min);
+  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}` : `${m} min`;
+}
+
+function runTargetRows(seg: Segment): string[] {
+  const run = seg.run!;
   const rows: string[] = [];
+  const simple = run.hr.length === 1 && !run.hr[0].pace;
 
-  // On a ride day a run pace belongs to the brick run, which is set in minutes.
-  const brick = w.primary === "bike";
-
-  w.paceTargets.forEach((p) => {
-    const unit = p.unit === "km" ? "/km" : "/100m";
-    let note = "";
-    // For a run with a known distance, a pace target implies a finish time.
-    if (p.unit === "km" && w.runKm > 0 && !brick) {
-      const lo = paceToSeconds(p.lo) * w.runKm;
-      const hi = paceToSeconds(p.hi ?? p.lo) * w.runKm;
-      note =
-        lo === hi
-          ? `≈ ${formatDuration(lo)} for ${w.runKm.toFixed(1)} km`
-          : `≈ ${formatDuration(lo)}–${formatDuration(hi)} for ${w.runKm.toFixed(1)} km`;
+  run.hr.forEach((t) => {
+    if (t.pace) {
+      // The pace leads; the zones say what that pace means for heart rate.
+      const p = t.pace;
+      const notes = [zoneValue(t.zones)];
+      if (p.role === "interval") {
+        if (run.jogMin) notes.push(`${run.jogMin} min jog between`);
+        notes.push("HR lags in short reps, so run these by pace");
+      }
+      // Only a whole-run pace implies a finish time.
+      if (p.role === "whole" && seg.distanceKm > 0) {
+        const lo = paceToSeconds(p.lo) * seg.distanceKm;
+        const hi = paceToSeconds(p.hi ?? p.lo) * seg.distanceKm;
+        notes.push(
+          lo === hi
+            ? `≈ ${formatDuration(lo)} for ${seg.distanceKm.toFixed(1)} km`
+            : `≈ ${formatDuration(lo)}–${formatDuration(hi)} for ${seg.distanceKm.toFixed(1)} km`
+        );
+      }
+      const label =
+        p.role === "interval"
+          ? `Interval pace · ${p.label.replace(/^Intervals /, "")}`
+          : p.role === "brick"
+          ? "Brick run pace"
+          : p.role === "race"
+          ? "Race run pace"
+          : p.role === "finish"
+          ? `${p.label} pace`
+          : "Target pace";
+      rows.push(detailRow(label, paceValue(p), notes.join(" · ")));
+    } else {
+      const notes = [`pace guide ${zonesPaceText(t.zones)}`];
+      if (t.note) notes.push(t.note);
+      rows.push(detailRow(simple ? "Heart rate" : t.label, zoneValue(t.zones), notes.join(" · ")));
     }
-    rows.push(
-      detailRow(
-        p.unit === "km" ? (brick ? "Brick run pace" : "Target pace") : "Target swim pace",
-        `${p.lo}${p.hi ? `–${p.hi}` : ""} ${unit}`,
-        note
-      )
-    );
   });
 
-  w.speedTargets.forEach((s) => rows.push(detailRow("Target speed", s)));
-  if (w.hrTarget) rows.push(detailRow("Heart rate", w.hrTarget));
+  if (run.estimate) {
+    rows.push(
+      detailRow(
+        "Whole run",
+        `≈ ${fmtMinutes(run.estimate.minutes)} · ${formatClock(run.estimate.paceSec)} /km avg`,
+        "an estimate, not a target: the hard part at its own pace, the rest easy"
+      )
+    );
+  }
+  return rows;
+}
 
-  return `<div class="section-header">Targets</div><div class="detail-list">${rows.join(
-    ""
-  )}</div>`;
+// The running zones as a strip, with each target outlined: the point of the
+// session solid, the easy running around it dashed.
+const STRIP_FROM = 120;
+
+function hrStrip(targets: HrTarget[]): string {
+  const top = ATHLETE.maxHr;
+  const at = (bpm: number) =>
+    Math.max(0, Math.min(1, (bpm - STRIP_FROM) / (top - STRIP_FROM))) * 100;
+  const segs = RUN_ZONES.map((z, i) => {
+    const to = i === RUN_ZONES.length - 1 ? top : z.hi;
+    return `<span style="flex:${to - Math.max(z.lo, STRIP_FROM)};background-color:${z.color}"></span>`;
+  }).join("");
+  const ranges = targets
+    .map((t) => {
+      const lo = Math.max(STRIP_FROM, Math.min(...t.zones.map((z) => z.lo)));
+      const hi = Math.max(...t.zones.map((z) => z.hi));
+      return `<div class="zone-range${t.main ? "" : " is-secondary"}" style="left:${at(lo).toFixed(
+        1
+      )}%;width:${Math.max(at(hi) - at(lo), 1.5).toFixed(1)}%"></div>`;
+    })
+    .join("");
+  const ticks = [STRIP_FROM, ...RUN_ZONES.slice(1).map((z) => z.lo), top]
+    .map((bpm) => `<span style="left:${at(bpm).toFixed(1)}%">${bpm}</span>`)
+    .join("");
+  return `
+    <div class="hr-strip">
+      <div class="zone-strip"><div class="zone-segments">${segs}</div>${ranges}</div>
+      <div class="zone-ticks">${ticks}</div>
+    </div>`;
+}
+
+function targetsBlock(w: ParsedWorkout): string {
+  // Each run gets its rows with its own zone strip right under them; swim
+  // and speed targets follow in a list of their own.
+  const parts: string[] = [];
+  const other: string[] = [];
+  const runs = w.segments.filter((s) => s.run);
+  const list = (rows: string[]) => `<div class="detail-list">${rows.join("")}</div>`;
+
+  w.segments.forEach((seg) => {
+    if (seg.run) {
+      // Two runs in one day get a heading each.
+      const rows = runs.length > 1 ? [`<div class="detail-sub">${esc(seg.label)}</div>`] : [];
+      rows.push(...runTargetRows(seg));
+      parts.push(list(rows) + hrStrip(seg.run.hr));
+    }
+    seg.paces
+      .filter((p) => p.unit === "100m")
+      .forEach((p) =>
+        other.push(
+          detailRow(
+            p.role === "interval" ? `Swim interval pace · ${p.label.replace(/^Intervals /, "")}` : "Target swim pace",
+            paceValue(p)
+          )
+        )
+      );
+  });
+  w.speedTargets.forEach((s) => other.push(detailRow("Target speed", s)));
+  if (w.hrTarget) other.push(detailRow("Planned heart rate", w.hrTarget));
+  if (other.length) parts.push(list(other));
+
+  if (!parts.length) return "";
+  return `<div class="section-header">Targets</div>
+    ${parts.join("")}
+    ${runs.length ? `<p class="drawer-note zone-source">Heart rates and pace guides come from your lab test of ${labDay()}.</p>` : ""}`;
+}
+
+function labDay(): string {
+  const [y, m, d] = LAB_TEST.date.split("-").map(Number);
+  return fmtDate(new Date(y, m - 1, d));
 }
 
 function detailRow(label: string, value: string, note = ""): string {
@@ -554,7 +685,7 @@ function actualBlock(day: DayModel): string {
         a.distance_km > 0 ? `${a.distance_km.toFixed(2)} km` : "",
         formatDuration(a.duration_sec),
         a.avg_speed > 0 ? formatSpeedForType(a.avg_speed, type) : "",
-        a.avg_hr > 0 ? `${a.avg_hr} bpm` : "",
+        a.avg_hr > 0 ? `avg ${a.avg_hr}${a.max_hr ? ` · max ${a.max_hr}` : ""} bpm` : "",
       ].filter(Boolean);
       return `<div class="actual-row">
         <span class="sport-pill"><span class="sport-dot" style="background-color:${cfg.color}"></span>${cfg.label}</span>
@@ -608,7 +739,7 @@ function openDrawer(week: WeekModel, day: DayModel) {
         .join("")}
     </div>
 
-    ${paceBlock(w)}
+    ${targetsBlock(w)}
     ${powerBlock(w.powerTargets)}
     ${
       w.intervals.length

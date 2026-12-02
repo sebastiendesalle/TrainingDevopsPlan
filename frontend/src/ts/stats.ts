@@ -34,8 +34,22 @@ import {
   addDays,
   shortDate,
   startOfDay,
+  formatClock,
+  zoneHrText,
+  zonePaceText,
 } from "./activityMetrics";
-import { ATHLETE, wattsPerKg, ftpRating } from "./athlete";
+import {
+  ATHLETE,
+  LAB_TEST,
+  ONTRACX,
+  RUN_ZONES,
+  SPEED_ONLY_ZONES,
+  wattsPerKg,
+  ftpRating,
+  pctOfMaxSpeed,
+  impactPerKm,
+  leftRightPct,
+} from "./athlete";
 import { loadActivities } from "./dataSource";
 
 Chart.register(
@@ -302,8 +316,107 @@ function renderAthlete() {
     <div class="stat-card accent-bad">
       <div class="stat-label">Max / rest HR</div>
       <div class="stat-value">${ATHLETE.maxHr} / ${ATHLETE.restHr}</div>
-      <div class="pr-meta">drives effort &amp; zones</div>
+      <div class="pr-meta">drives the effort score</div>
     </div>`;
+}
+
+// ── Running lab test ─────────────────────────────────────────
+
+function kmhPace(kmh: number): string {
+  return `${formatClock(3600 / kmh)} /km`;
+}
+
+function renderLab() {
+  const [y, m, d] = LAB_TEST.date.split("-").map(Number);
+  const when = new Date(y, m - 1, d).toLocaleDateString("en-BE", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  document.getElementById("lab-title")!.textContent = `Running Lab Test · ${when}`;
+
+  const aet = LAB_TEST.aerobic;
+  const ant = LAB_TEST.anaerobic;
+  const max = LAB_TEST.max;
+  const aetPct = pctOfMaxSpeed(aet.kmh);
+  const goalKmh = (LAB_TEST.max.kmh * LAB_TEST.aerobicGoalPct) / 100;
+
+  document.getElementById("lab-cards")!.innerHTML = `
+    <div class="stat-card accent-good lab-card">
+      <div class="stat-label">Aerobic threshold</div>
+      <div class="stat-value">${aet.hr} bpm</div>
+      <div class="pr-meta">${kmhPace(aet.kmh)} · ${aet.kmh.toFixed(1)} km/h · ${aet.lactate} mmol/l</div>
+      <div class="lab-goal" title="Aerobic threshold speed as a share of your max test speed">
+        <div class="lab-goal-track">
+          <div class="lab-goal-fill" style="width:${aetPct.toFixed(1)}%"></div>
+          <div class="lab-goal-mark" style="left:${LAB_TEST.aerobicGoalPct}%"></div>
+        </div>
+        <div class="pr-meta">${Math.round(aetPct)}% of max speed · goal ~${LAB_TEST.aerobicGoalPct}% (≈ ${kmhPace(
+    goalKmh
+  )})</div>
+      </div>
+    </div>
+    <div class="stat-card accent-warn">
+      <div class="stat-label">Anaerobic threshold</div>
+      <div class="stat-value">${ant.hr} bpm</div>
+      <div class="pr-meta">${kmhPace(ant.kmh)} · ${ant.kmh.toFixed(1)} km/h · ${Math.round(
+    pctOfMaxSpeed(ant.kmh)
+  )}% of max</div>
+    </div>
+    <div class="stat-card accent-bad">
+      <div class="stat-label">Max</div>
+      <div class="stat-value">${max.hr} bpm</div>
+      <div class="pr-meta">${kmhPace(max.kmh)} · ${max.kmh.toFixed(1)} km/h · ${max.lactate} mmol/l</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Load tolerance</div>
+      <div class="stat-value">${ONTRACX.tolerance}</div>
+      <div class="pr-meta">impact ${ONTRACX.impact.toLowerCase()} · build ≤ +${ONTRACX.weeklyBuildMaxPct}%/week, plan aims ~10%</div>
+    </div>`;
+
+  const dot = (color: string) => `<span class="lab-dot" style="background-color:${color}"></span>`;
+  const zoneRows = RUN_ZONES.map(
+    (z) => `<tr>
+      <td>${dot(z.color)}<b>${z.short}</b><span class="lab-zone-label">${z.label}</span></td>
+      <td>${zoneHrText(z)}</td>
+      <td>${zonePaceText(z)}</td>
+      <td class="lab-dim lab-name">${z.lab}</td>
+    </tr>`
+  ).join("");
+  const speedRows = SPEED_ONLY_ZONES.map(
+    (z) => `<tr>
+      <td>${dot("#9aa0a6")}<span class="lab-zone-label is-only">${z.label}</span></td>
+      <td class="lab-dim">by pace</td>
+      <td>${zonePaceText(z)}</td>
+      <td class="lab-dim lab-name">${z.lab}</td>
+    </tr>`
+  ).join("");
+  document.getElementById("lab-zones")!.innerHTML = `
+    <table class="lab-table">
+      <thead><tr><th>Zone</th><th>Heart rate</th><th>Pace guide</th><th class="lab-name">Lab name</th></tr></thead>
+      <tbody>${zoneRows}${speedRows}</tbody>
+    </table>`;
+
+  const impactRows = ONTRACX.rows
+    .map(
+      (r) => `<tr>
+      <td>${r.kmh.toFixed(1)} km/h <span class="lab-dim lab-aside">${kmhPace(r.kmh)}</span></td>
+      <td>${r.left.toFixed(1)} / ${r.right.toFixed(1)} g <span class="lab-dim lab-aside">left +${Math.round(leftRightPct(r))}%</span></td>
+      <td>${r.corrected ? `~${r.spm}*` : r.spm} spm</td>
+      <td>${Math.round(impactPerKm(r) / 100) * 100}</td>
+    </tr>`
+    )
+    .join("");
+  document.getElementById("lab-impact")!.innerHTML = `
+    <table class="lab-table">
+      <thead><tr><th>Speed</th><th>Left / right</th><th>Cadence</th><th>Impact per km</th></tr></thead>
+      <tbody>${impactRows}</tbody>
+    </table>`;
+
+  document.getElementById("lab-note")!.innerHTML =
+    "* The report printed 120 spm at 7 km/h; your real cadence there is about 170, and the load per km uses that. " +
+    "Per km, impact hardly changes between 7 and 11.5 km/h, so weekly km is a fair measure of your impact load; running slower doesn't make a km gentler. " +
+    "The left leg landed harder at every speed. OnTracx puts that down to the treadmill being new to you and suggests a retest.";
 }
 
 // ── Race projections (secondary) ─────────────────────────────
@@ -673,6 +786,7 @@ async function main() {
     renderYTD(activities);
     renderPRCards(activities);
     renderAthlete();
+    renderLab();
     renderConsistency(activities);
     renderFitnessChart(activities);
     renderLoadChart(activities);

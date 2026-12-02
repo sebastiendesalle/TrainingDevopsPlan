@@ -262,6 +262,20 @@
   border-radius: 4px;
   box-sizing: border-box;
 }
+/* The easy running around the hard part of a session. */
+.zone-range.is-secondary { border-style: dashed; border-color: rgba(255, 255, 255, 0.55); }
+
+.hr-strip { margin-top: 0.9rem; }
+.hr-strip + .detail-list { margin-top: 0.9rem; }
+.detail-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding-top: 0.25rem;
+}
+.drawer-note.zone-source { margin-top: 0.2rem; }
 
 .interval-row { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .interval-tag {

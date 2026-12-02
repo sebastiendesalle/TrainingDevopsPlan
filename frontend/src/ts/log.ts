@@ -27,13 +27,15 @@ import {
   trimp,
   estimateCalories,
   hrZoneFor,
-  hrZoneBoundaries,
+  zoneHrText,
+  isTreadmill,
   ZONES,
   mondayKey,
   shortDate,
   isoDay,
   addDays,
 } from "./activityMetrics";
+import { ATHLETE, LAB_TEST } from "./athlete";
 import { loadActivities } from "./dataSource";
 import { planData } from "./planData";
 import { DAY_KEYS, parsePlanDate, type TrainingWeek } from "./planParser";
@@ -410,11 +412,17 @@ function comparisonRows(activity: Activity): string {
     );
   }
 
-  // Runs: pace rank among runs at the same heart-rate zone, i.e. the same effort.
-  const zone = type === "running" ? hrZoneFor(activity.avg_hr) : null;
+  // Runs: pace rank among runs at the same heart-rate zone, i.e. the same
+  // effort. Treadmill pace is a watch estimate, so it never takes part.
+  const treadmill = isTreadmill(activity);
+  const zone = type === "running" && !treadmill ? hrZoneFor(activity.avg_hr) : null;
   if (zone && activity.avg_speed > 0) {
     const sameZone = peers.filter(
-      (a) => a.avg_speed > 0 && a.distance_km >= 2 && hrZoneFor(a.avg_hr)?.zone === zone.zone
+      (a) =>
+        !isTreadmill(a) &&
+        a.avg_speed > 0 &&
+        a.distance_km >= 2 &&
+        hrZoneFor(a.avg_hr)?.key === zone.key
     );
     const faster = sameZone.filter((a) => a.avg_speed > activity.avg_speed).length;
     rows.push(
@@ -422,15 +430,16 @@ function comparisonRows(activity: Activity): string {
         speedMetricLabel(type),
         formatSpeedForType(activity.avg_speed, type),
         sameZone.length
-          ? `${ordinal(faster + 1)} fastest of ${sameZone.length + 1} zone ${zone.zone} runs`
-          : `first run in zone ${zone.zone}`
+          ? `${ordinal(faster + 1)} fastest of ${sameZone.length + 1} ${zone.short} runs`
+          : `first run in ${zone.short}`
       )
     );
-  } else if (activity.avg_speed > 0 && cfg.mode !== "none" && activity.distance_km > 0) {
+  } else if (!treadmill && activity.avg_speed > 0 && cfg.mode !== "none" && activity.distance_km > 0) {
     // Other sports, or a run without HR: rank within a distance bucket.
     const b = distanceBucket(activity.distance_km);
     const sameBucket = peers.filter(
       (a) =>
+        !isTreadmill(a) &&
         a.avg_speed > 0 &&
         a.distance_km >= b.lo &&
         a.distance_km < b.hi
@@ -461,31 +470,51 @@ function esc(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+// The bar starts at 120 bpm and ends at max HR; each zone gets its real
+// width in bpm, so the narrow steady half of zone 2 looks narrow.
+const ZONE_BAR_FROM = 120;
+
+function maxHrOf(activity: Activity): number {
+  return activity.max_hr && activity.max_hr > 0 ? activity.max_hr : 0;
+}
+
 function hrZoneBlock(activity: Activity): string {
+  // These are running zones (from the lab test). A ride or a swim at the
+  // same heart rate is a different effort, so other sports skip the bar.
+  if (normalizeType(activity.type) !== "running") return "";
   const zone = hrZoneFor(activity.avg_hr);
   if (!zone) return "";
-  // Zones are equal steps of heart-rate reserve, so the bar's five equal
-  // segments and its tick labels line up with the real boundaries.
-  const bounds = hrZoneBoundaries();
-  const lo = bounds[0];
-  const hi = bounds[bounds.length - 1];
-  const pos = Math.max(0, Math.min(1, (activity.avg_hr - lo) / (hi - lo)));
-  const segments = ZONES.map((z) => `<span style="background-color:${z.color}"></span>`).join("");
-  const ticks = bounds
-    .map((bpm, i) => `<span style="left:${(i / (bounds.length - 1)) * 100}%">${bpm}</span>`)
+
+  const max = maxHrOf(activity);
+  const top = Math.max(ATHLETE.maxHr, max);
+  const at = (bpm: number) =>
+    (Math.max(0, Math.min(1, (bpm - ZONE_BAR_FROM) / (top - ZONE_BAR_FROM))) * 100).toFixed(1);
+
+  const segments = ZONES.map((z, i) => {
+    const from = Math.max(z.lo, ZONE_BAR_FROM);
+    const to = i === ZONES.length - 1 ? top : z.hi;
+    return `<span style="flex:${to - from};background-color:${z.color}"></span>`;
+  }).join("");
+  const ticks = [ZONE_BAR_FROM, ...ZONES.slice(1).map((z) => z.lo), top]
+    .map((bpm) => `<span style="left:${at(bpm)}%">${bpm}</span>`)
     .join("");
-  const where =
-    activity.avg_hr < lo
-      ? "Below zone 1"
-      : `Zone ${zone.zone} · ${zone.label} · ${bounds[zone.zone - 1]}–${bounds[zone.zone]} bpm`;
+  const thresholds = [LAB_TEST.aerobic.hr, LAB_TEST.anaerobic.hr]
+    .map((bpm) => `<span class="zone-threshold" style="left:${at(bpm)}%"></span>`)
+    .join("");
+
   return `
     <div class="section-header">Heart rate</div>
     <div class="zone-bar">
       <div class="zone-segments">${segments}</div>
-      <div class="zone-marker" style="left:${(pos * 100).toFixed(1)}%"></div>
+      ${thresholds}
+      ${max ? `<div class="zone-marker is-max" style="left:${at(max)}%"></div>` : ""}
+      <div class="zone-marker" style="left:${at(activity.avg_hr)}%"></div>
     </div>
     <div class="zone-ticks">${ticks}</div>
-    <div class="zone-caption">${where} · ${activity.avg_hr} bpm avg</div>`;
+    <div class="zone-caption"><b>${zone.short}</b> · ${zone.label} · ${zoneHrText(zone)}</div>
+    <div class="zone-caption zone-legend"><span class="lg-avg">avg ${activity.avg_hr}</span>${
+      max ? `<span class="lg-max">max ${max}</span>` : ""
+    }<span class="lg-thr">thresholds ${LAB_TEST.aerobic.hr} · ${LAB_TEST.anaerobic.hr}</span></div>`;
 }
 
 function plannedBlock(activity: Activity): string {
@@ -510,6 +539,9 @@ function metricGrid(activity: Activity): string {
   if (hasDistance && activity.avg_speed > 0)
     cells.push([speedMetricLabel(type), formatSpeedForType(activity.avg_speed, type)]);
   if (activity.avg_hr > 0) cells.push(["Avg HR", `${activity.avg_hr} bpm`]);
+  if (maxHrOf(activity)) cells.push(["Max HR", `${maxHrOf(activity)} bpm`]);
+  if (type === "running" && activity.avg_cadence && activity.avg_cadence > 0)
+    cells.push(["Cadence", `${Math.round(activity.avg_cadence)} spm`]);
   cells.push(["Relative effort", String(Math.round(trimp(activity)))]);
   if (cals > 0) cells.push(["Est. calories", `~${cals}`]);
 
@@ -534,7 +566,8 @@ function openDrawer(activity: Activity) {
     (a) => mondayKey(new Date(a.start_time)) === mondayKey(when)
   );
   const weekEffort = weekPeers.reduce((s, a) => s + trimp(a), 0);
-  const byZone = type === "running" && activity.avg_hr > 0 && activity.avg_speed > 0;
+  const treadmill = type === "running" && isTreadmill(activity);
+  const byZone = type === "running" && !treadmill && activity.avg_hr > 0 && activity.avg_speed > 0;
 
   drawerBody.innerHTML = `
     <div class="drawer-head">
@@ -555,9 +588,11 @@ function openDrawer(activity: Activity) {
     ${plannedBlock(activity)}
     ${comparisonRows(activity)}
     ${
-      byZone
+      treadmill
+        ? `<p class="drawer-note">Treadmill run: indoors the watch only estimates pace, so this run stays out of the pace comparisons and charts.</p>`
+        : byZone
         ? `<div class="section-header">Pace by heart-rate zone</div>
-    <p class="drawer-note zone-intro">Each run sits in the zone of its average heart rate. Same zone means the same effort, so a faster pace there is real progress. Lines are the monthly median.</p>
+    <p class="drawer-note zone-intro">Each run sits in the zone of its average heart rate (zones from your lab test, ${labDate()}). Same zone means the same effort, so a faster pace there is real progress. The Z2 easy line shows your aerobic threshold moving. Lines are the monthly median.</p>
     <div class="drawer-chart tall"><canvas id="drawer-chart-canvas"></canvas></div>
     <div id="zone-chips" class="zone-chips"></div>
     <div id="zone-trends" class="compare-list"></div>`
@@ -573,7 +608,7 @@ function openDrawer(activity: Activity) {
   `;
 
   if (byZone) renderZonePaceChart(activity);
-  else renderComparisonChart(activity);
+  else if (!treadmill) renderComparisonChart(activity);
 
   if (drawerHideTimer !== undefined) window.clearTimeout(drawerHideTimer);
   drawer.classList.remove("hidden");
@@ -581,6 +616,11 @@ function openDrawer(activity: Activity) {
   drawer.setAttribute("aria-hidden", "false");
   drawer.scrollTop = 0;
   requestAnimationFrame(() => drawer.classList.add("open"));
+}
+
+function labDate(): string {
+  const [y, m, d] = LAB_TEST.date.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-BE", { day: "numeric", month: "short", year: "numeric" });
 }
 
 function comparisonChartTitle(activity: Activity): string {
@@ -723,7 +763,7 @@ interface ZoneRun {
   a: Activity;
   t: number;
   pace: number; // sec / km
-  zone: number;
+  zone: string; // zone key, "2a"
 }
 
 // Extra fields ride along on each chart point for the tooltip.
@@ -773,10 +813,15 @@ function monthLabel(t: number): string {
   return d.toLocaleDateString("en-BE", d.getMonth() === 0 ? { month: "short", year: "2-digit" } : { month: "short" });
 }
 
+// "Z2 easy", "Z3 Intensive": zone 2's halves read fine on their own.
+function chipLabel(z: HrZone): string {
+  return z.zone === 2 ? z.short : `${z.short} ${z.label}`;
+}
+
 // "6:58 → 6:41 /km": median of the first few runs in the zone against the latest few.
-function zoneTrendRow(z: HrZone, runs: ZoneRun[], bounds: number[], current: boolean): string {
-  const label = `<span class="zt-dot" style="background-color:${z.color}"></span>Zone ${z.zone} · ${z.label}`;
-  const range = `${bounds[z.zone - 1]}–${bounds[z.zone]} bpm`;
+function zoneTrendRow(z: HrZone, runs: ZoneRun[], current: boolean): string {
+  const label = `<span class="zt-dot" style="background-color:${z.color}"></span>${z.short} · ${z.label}`;
+  const range = zoneHrText(z);
   // At least 3 runs on each side, or one odd run swings the verdict.
   const k = Math.min(5, Math.floor(runs.length / 2));
   let value: string;
@@ -812,31 +857,34 @@ function renderZonePaceChart(activity: Activity) {
   const openedAt = new Date(activity.start_time).getTime();
   const end = Date.now();
   const start = Math.min(end - ZONE_WINDOW_DAYS * DAY_MS, openedAt - 30 * DAY_MS);
-  const bounds = hrZoneBoundaries();
 
   const runs: ZoneRun[] = allActivities
     .filter(
       (a) =>
-        normalizeType(a.type) === "running" && a.avg_hr > 0 && a.avg_speed > 0 && a.distance_km >= 2
+        normalizeType(a.type) === "running" &&
+        !isTreadmill(a) &&
+        a.avg_hr > 0 &&
+        a.avg_speed > 0 &&
+        a.distance_km >= 2
     )
     .map((a) => ({
       a,
       t: new Date(a.start_time).getTime(),
       pace: paceSecPerKm(a.avg_speed),
-      zone: hrZoneFor(a.avg_hr)?.zone ?? 1,
+      zone: hrZoneFor(a.avg_hr)?.key ?? "1",
     }))
     // 3:30–9:30 /km keeps out walk breaks and GPS glitches.
     .filter((r) => r.t >= start && r.pace >= 210 && r.pace <= 570)
     .sort((x, y) => x.t - y.t);
 
   const datasets: ChartDataset<"line", { x: number; y: number }[]>[] = [];
-  const datasetZone: number[] = [];
+  const datasetZone: string[] = [];
   const zonesShown: HrZone[] = [];
-  const hiddenZones = new Set<number>();
+  const hiddenZones = new Set<string>();
   const trendRows: string[] = [];
 
   ZONES.forEach((z) => {
-    const inZone = runs.filter((r) => r.zone === z.zone);
+    const inZone = runs.filter((r) => r.zone === z.key);
     if (!inZone.length) return;
     zonesShown.push(z);
 
@@ -847,31 +895,31 @@ function renderZonePaceChart(activity: Activity) {
       km: r.a.distance_km,
     }));
     const sparse = inZone.length < MIN_TREND_RUNS;
-    if (sparse && z.zone !== own.zone) hiddenZones.add(z.zone);
+    if (sparse && z.key !== own.key) hiddenZones.add(z.key);
 
     datasets.push({
-      label: `Z${z.zone}`,
+      label: z.short,
       data: points,
       showLine: false,
       pointRadius: 2.5,
       pointHoverRadius: 4,
       pointBackgroundColor: hexToRgba(z.color, 0.45),
       pointBorderWidth: 0,
-      hidden: hiddenZones.has(z.zone),
+      hidden: hiddenZones.has(z.key),
     });
-    datasetZone.push(z.zone);
+    datasetZone.push(z.key);
     if (!sparse) {
       datasets.push({
-        label: `Z${z.zone} trend`,
+        label: `${z.short} trend`,
         data: monthlyMedians(inZone),
         borderColor: z.color,
-        borderWidth: z.zone === own.zone ? 3 : 1.5,
+        borderWidth: z.key === own.key ? 3 : 1.5,
         pointRadius: 0,
         tension: 0.3,
       });
-      datasetZone.push(z.zone);
+      datasetZone.push(z.key);
     }
-    trendRows.push(zoneTrendRow(z, inZone, bounds, z.zone === own.zone));
+    trendRows.push(zoneTrendRow(z, inZone, z.key === own.key));
   });
 
   const thisRun: ZonePoint = {
@@ -890,7 +938,7 @@ function renderZonePaceChart(activity: Activity) {
     pointBorderColor: "#fff",
     pointBorderWidth: 2,
   });
-  datasetZone.push(0); // never toggled off
+  datasetZone.push(""); // never toggled off
 
   const axisColor = "rgba(255,255,255,0.55)";
   drawerChart?.destroy();
@@ -939,14 +987,14 @@ function renderZonePaceChart(activity: Activity) {
   chipsEl.innerHTML = zonesShown
     .map(
       (z) =>
-        `<button type="button" class="zone-chip${hiddenZones.has(z.zone) ? " is-off" : ""}" data-zone="${
-          z.zone
-        }"><span class="zt-dot" style="background-color:${z.color}"></span>Z${z.zone} ${z.label}</button>`
+        `<button type="button" class="zone-chip${hiddenZones.has(z.key) ? " is-off" : ""}" data-zone="${
+          z.key
+        }"><span class="zt-dot" style="background-color:${z.color}"></span>${chipLabel(z)}</button>`
     )
     .join("");
   chipsEl.querySelectorAll<HTMLButtonElement>(".zone-chip").forEach((btn) =>
     btn.addEventListener("click", () => {
-      const zone = Number(btn.dataset.zone);
+      const zone = btn.dataset.zone ?? "";
       const hidden = btn.classList.toggle("is-off");
       datasetZone.forEach((z, i) => {
         if (z === zone) drawerChart?.setDatasetVisibility(i, !hidden);

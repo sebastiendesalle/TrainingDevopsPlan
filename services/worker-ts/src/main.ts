@@ -22,6 +22,13 @@ async function setupDatabase() {
       );
     `);
 
+    // Added Dec 2026. Existing rows get filled on the next sync, which
+    // re-reads the latest 1000 activities and updates them.
+    await client.query(`
+      ALTER TABLE activities ADD COLUMN IF NOT EXISTS max_hr INT;
+      ALTER TABLE activities ADD COLUMN IF NOT EXISTS avg_cadence FLOAT;
+    `);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS garmin_auth (
       id INT PRIMARY KEY,
@@ -121,19 +128,23 @@ async function fetchGarminActivities() {
       console.log("WORKER: Saving activities to database...");
       for (const activity of activityList) {
         await client.query(`
-          INSERT INTO activities (id, type, start_time, distance_km, duration_sec, avg_hr, avg_speed)
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          INSERT INTO activities (id, type, start_time, distance_km, duration_sec, avg_hr, avg_speed, max_hr, avg_cadence)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
           ON CONFLICT (id) DO UPDATE SET
             duration_sec = EXCLUDED.duration_sec,
             avg_hr = EXCLUDED.avg_hr,
-            avg_speed = EXCLUDED.avg_speed;`,
+            avg_speed = EXCLUDED.avg_speed,
+            max_hr = EXCLUDED.max_hr,
+            avg_cadence = EXCLUDED.avg_cadence;`,
           [activity.activityId,
             activity.activityType?.typeKey || 'unknown',
             activity.startTimeLocal,
             (activity.distance / 1000).toFixed(2),
             activity.duration,
             activity.averageHR,
-            activity.averageSpeed
+            activity.averageSpeed,
+            activity.maxHR != null ? Math.round(activity.maxHR) : null,
+            activity.averageRunningCadenceInStepsPerMinute ?? null
           ]
         );
       }

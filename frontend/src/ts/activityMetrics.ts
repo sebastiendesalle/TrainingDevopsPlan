@@ -1,7 +1,7 @@
 // Shared activity model, sport config, formatters and derived analytics.
 // Used by both the training log and the stats page.
 
-import { ATHLETE } from "./athlete";
+import { ATHLETE, RUN_ZONES, type RunZone } from "./athlete";
 
 export interface Activity {
   id: number;
@@ -11,6 +11,10 @@ export interface Activity {
   duration_sec: number;
   avg_hr: number;
   avg_speed: number;
+  // Synced from Garmin since Dec 2026; null where Garmin has none.
+  max_hr?: number | null;
+  avg_cadence?: number | null; // steps per minute, runs only
+  raw_type?: string; // Garmin's type before normalising, set on load
 }
 
 export type MetricMode = "pace" | "speed" | "swim" | "none";
@@ -22,7 +26,7 @@ export interface SportConfig {
   mode: MetricMode;
 }
 
-// Physiological defaults for effort / zone estimates, from the athlete profile.
+// Max and resting HR drive the effort score; the zones come from the lab.
 export const DEFAULT_MAX_HR = ATHLETE.maxHr;
 export const DEFAULT_REST_HR = ATHLETE.restHr;
 
@@ -142,48 +146,52 @@ export function hrReserveFraction(
   return Math.min(1, (avgHr - restHr) / (maxHr - restHr));
 }
 
-export interface HrZone {
-  zone: number;
-  label: string;
-  color: string;
-}
-
-const ZONE_TABLE: HrZone[] = [
-  { zone: 1, label: "Recovery", color: "#8ac6ff" },
-  { zone: 2, label: "Endurance", color: "#80cf80" },
-  { zone: 3, label: "Tempo", color: "#f0c040" },
-  { zone: 4, label: "Threshold", color: "#ff8c42" },
-  { zone: 5, label: "VO2 max", color: "#ff6b6b" },
-];
-
-// Zones sit on heart-rate reserve (Karvonen): rest + 50/60/70/80/90% of
-// (max − rest), the same basis as the effort score. Percent of max HR put
-// easy runs in zone 3–4; on reserve, the plan's tempo target (165–172 bpm)
-// lands in zone 4 where it belongs. Returns the lower bound of zones 1–5
-// followed by max HR, in bpm.
-export function hrZoneBoundaries(
-  maxHr: number = DEFAULT_MAX_HR,
-  restHr: number = DEFAULT_REST_HR
-): number[] {
-  return [0.5, 0.6, 0.7, 0.8, 0.9, 1].map((f) => Math.round(restHr + f * (maxHr - restHr)));
-}
+// Running heart-rate zones come from the lab test (see athlete.ts), not from
+// a formula. They are running zones: a ride or a swim at the same heart rate
+// is a different effort, so only runs are put in a zone.
+export type HrZone = RunZone;
+export const ZONES = RUN_ZONES;
 
 // Anything under zone 2 counts as zone 1.
-export function hrZoneFor(
-  avgHr: number,
-  maxHr: number = DEFAULT_MAX_HR,
-  restHr: number = DEFAULT_REST_HR
-): HrZone | null {
+export function hrZoneFor(avgHr: number): HrZone | null {
   if (!avgHr || avgHr <= 0) return null;
-  const bounds = hrZoneBoundaries(maxHr, restHr);
-  let idx = 0;
-  for (let z = 1; z < ZONE_TABLE.length; z++) {
-    if (avgHr >= bounds[z]) idx = z;
-  }
-  return ZONE_TABLE[idx];
+  let found = RUN_ZONES[0];
+  for (const z of RUN_ZONES) if (avgHr >= z.lo) found = z;
+  return found;
 }
 
-export const ZONES = ZONE_TABLE;
+// "140–154 bpm", "under 140 bpm".
+export function zoneHrText(z: HrZone): string {
+  return z.lo > 0 ? `${z.lo}–${z.hi} bpm` : `under ${z.hi} bpm`;
+}
+
+// The same for a span of zones, "140–162 bpm".
+export function zonesHrText(zones: HrZone[]): string {
+  if (!zones.length) return "";
+  const lo = Math.min(...zones.map((z) => z.lo));
+  const hi = Math.max(...zones.map((z) => z.hi));
+  return lo > 0 ? `${lo}–${hi} bpm` : `under ${hi} bpm`;
+}
+
+// "6:31–7:20 /km", "slower than 7:20 /km".
+export function zonePaceText(z: { fast: number; slow: number }): string {
+  if (!z.slow) return `slower than ${formatClock(z.fast)} /km`;
+  if (!z.fast) return `faster than ${formatClock(z.slow)} /km`;
+  return `${formatClock(z.fast)}–${formatClock(z.slow)} /km`;
+}
+
+// "Z2 easy", "Z2 easy–Z2 steady", "Z3–Z4".
+export function zonesShortText(zones: HrZone[]): string {
+  if (!zones.length) return "";
+  if (zones.length === 1) return zones[0].short;
+  return `${zones[0].short}–${zones[zones.length - 1].short}`;
+}
+
+// On a treadmill the watch only estimates pace, so those runs stay out of
+// every pace comparison. (The 2 Dec 2026 lab test is one: a step test.)
+export function isTreadmill(a: Activity): boolean {
+  return /treadmill|indoor_running/i.test(a.raw_type ?? a.type ?? "");
+}
 
 // Banister TRIMP — a single "relative effort" number. Falls back to a
 // duration-only estimate when an activity has no heart-rate data.
