@@ -23,15 +23,28 @@
 
       <div id="status-container"></div>
 
+      <div id="year-switch" class="year-switch"></div>
+
       <section class="stats-section">
-        <h2 class="section-header">Year to Date</h2>
+        <h2 id="totals-title" class="section-header">Totals</h2>
         <div id="ytd-cards" class="cards-row"></div>
+        <p id="totals-note" class="chart-note"></p>
+      </section>
+
+      <section class="stats-section">
+        <h2 id="honours-title" class="section-header">Best of the Year</h2>
+        <div id="honour-cards" class="cards-row"></div>
       </section>
 
       <section class="stats-section">
         <h2 class="section-header">Personal Records — Running</h2>
         <div id="pr-cards" class="cards-row"></div>
-        <p class="chart-note">Your fastest actual run at each distance.</p>
+        <p id="pr-note" class="chart-note"></p>
+      </section>
+
+      <section class="stats-section">
+        <h2 class="section-header">Year over Year</h2>
+        <div id="yoy-table" class="lab-table-wrap"></div>
       </section>
 
       <section class="stats-section">
@@ -110,7 +123,7 @@
       </section>
 
       <section class="stats-section">
-        <h2 class="section-header">Monthly Summary</h2>
+        <h2 id="monthly-title" class="section-header">Monthly Summary</h2>
         <div id="monthly-cards" class="cards-row"></div>
       </section>
 

@@ -136,8 +136,8 @@ th[data-sort].sort-desc::after { content: " ↓"; opacity: 1; }
 .zone-legend .lg-max::before { border-left: 2px dotted rgba(255, 255, 255, 0.8); }
 .zone-legend .lg-thr::before { width: 2px; background-color: var(--bg); outline: 1px solid var(--border-strong); }
 
-/* Laps (loaded into their own box, so its heading isn't the drawer's first) */
-#lap-block .section-header:first-of-type { margin-top: 1.5rem; }
+/* Run detail (loaded into its own box, so its heading isn't the drawer's first) */
+#run-detail .section-header:first-of-type { margin-top: 1.5rem; }
 .lap-wrap {
   overflow-x: auto;
   background-color: var(--surface);
@@ -258,3 +258,21 @@ th[data-sort].sort-desc::after { content: " ↓"; opacity: 1; }
 }
 
 .drawer-chart { height: 220px; margin-bottom: 0.5rem; }
+/* Pace and heart-rate graphs */
+.run-charts { margin-bottom: 0.4rem; }
+.rc-readout { font-size: 0.78rem; color: var(--text-dim); min-height: 1.2em; margin-bottom: 0.35rem; font-variant-numeric: tabular-nums; }
+.rc-readout b { color: var(--text); }
+.rc-readout .rc-hr { color: #ff8a8a; }
+.rc-chart { position: relative; height: 150px; margin-bottom: 0.4rem; touch-action: pan-y; }
+.drawer-note.hp-intro { margin: 0.5rem 0 0.5rem; }
+.hard-parts .compare-row.tone-on .cv { color: var(--good); }
+.hard-parts .compare-row.tone-near .cv { color: var(--warn); }
+.hard-parts .compare-row.tone-off .cv { color: var(--bad); }
+.lap-details { margin-top: 0.9rem; }
+.lap-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 0.5rem;
+}

@@ -17,6 +17,7 @@ import { SESSIONS } from "./strengthData";
 import { blockFor, esc, isLightDay, sessionKeyIn } from "./strengthView";
 import {
   type Activity,
+  type SyncStatus,
   addDays,
   fitnessSeries,
   formVerdict,
@@ -27,7 +28,7 @@ import {
   sportConfig,
   startOfDay,
 } from "./activityMetrics";
-import { loadActivities } from "./dataSource";
+import { loadActivities, loadSyncStatus } from "./dataSource";
 
 // The home page: today's session, the race countdown, a browsable week
 // strip with planned-versus-done bars, form, and the latest activities.
@@ -401,7 +402,8 @@ function weekLoadKm(i: number): number {
 
 function loadCheck(i: number): string {
   if (i < 3 || !activities) return "";
-  const avg = [i - 3, i - 2, i - 1].map(weekLoadKm).reduce((s, x) => s + x, 0) / 3;
+  const before = [i - 3, i - 2, i - 1].map(weekLoadKm);
+  const avg = before.reduce((s, x) => s + x, 0) / 3;
   if (avg <= 0) return "";
 
   const w = weeks[i];
@@ -432,7 +434,9 @@ function loadCheck(i: number): string {
     ONTRACX.weeklyBuildMaxPct
   }%"></span>
       </div>
-      <p class="load-note">${km.toFixed(1)} km ${what} · 3-week average ${avg.toFixed(1)} km · lab limit ${(
+      <p class="load-note">${km.toFixed(1)} km ${what} · 3-week average ${avg.toFixed(1)} km (${before
+    .map((x) => x.toFixed(1))
+    .join(" · ")}) · lab limit ${(
     avg *
     (1 + limit)
   ).toFixed(1)} km</p>
@@ -514,6 +518,38 @@ function renderRecent() {
     .join("");
 }
 
+// ── Garmin sync status ───────────────────────────────────────
+// The worker checks Garmin every ~10 minutes (not at night). The line goes
+// red when the last check failed, or nothing has worked for over 2 hours
+// outside the quiet night hours.
+
+function ago(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+function renderSync(status: SyncStatus | null) {
+  const el = document.getElementById("home-sync")!;
+  if (!status?.last_ok && !status?.last_error) {
+    el.textContent = "";
+    return;
+  }
+  const okAt = status.last_ok ? new Date(status.last_ok).getTime() : 0;
+  const errAt = status.last_error_at ? new Date(status.last_error_at).getTime() : 0;
+  const hour = new Date().getHours();
+  const night = hour >= 1 && hour < 7;
+  const failing = errAt > okAt || (!night && Date.now() - okAt > 2 * 3600_000);
+  el.classList.toggle("is-failing", failing);
+  el.textContent = failing
+    ? `Garmin sync not working${okAt ? ` · last success ${ago(Date.now() - okAt)}` : ""}${
+        status.last_error ? ` · ${status.last_error.slice(0, 90)}` : ""
+      }`
+    : `Garmin synced ${ago(Date.now() - okAt)}`;
+}
+
 // ── Boot ─────────────────────────────────────────────────────
 
 // Everything that changes once the activities arrive.
@@ -540,6 +576,8 @@ async function main() {
   animateBars(document.getElementById("home-race")!);
   setupWeekNav();
   renderLive();
+
+  void loadSyncStatus().then(renderSync);
 
   // The plan parts render without the API; activities fill in when they load.
   try {

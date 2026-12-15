@@ -38,6 +38,7 @@ import {
   zonePaceText,
   hrZoneFor,
   isTreadmill,
+  type BestEffort,
   type Lap,
 } from "./activityMetrics";
 import {
@@ -53,9 +54,20 @@ import {
   impactPerKm,
   leftRightPct,
 } from "./athlete";
-import { loadActivities, loadLaps } from "./dataSource";
+import { loadActivities, loadBestEfforts, loadLaps } from "./dataSource";
+import {
+  EFFORTS,
+  bestEffortsIn,
+  forYear,
+  honours,
+  totals,
+  yearOverYear,
+  yearsIn,
+  type Race,
+  type YearKey,
+} from "./years";
 import { planData } from "./planData";
-import { DAY_KEYS, parsePlanDate, type TrainingWeek } from "./planParser";
+import { DAY_KEYS, parsePlanDate, parseWorkout, raceName, type TrainingWeek } from "./planParser";
 
 Chart.register(
   BarController,
@@ -103,24 +115,99 @@ function getMonthLabel(key: string): string {
 
 // ── YTD ──────────────────────────────────────────────────────
 
-function renderYTD(activities: Activity[]) {
-  const year = new Date().getFullYear();
-  const ytd = activities.filter(
-    (a) => new Date(a.start_time).getFullYear() === year
-  );
-  const runs = ytd.filter(isRun);
-  const totalDist = ytd.reduce((s, a) => s + a.distance_km, 0);
-  const totalTime = ytd.reduce((s, a) => s + a.duration_sec, 0);
-  const runDist = runs.reduce((s, a) => s + a.distance_km, 0);
-  const load = ytd.reduce((s, a) => s + trimp(a), 0);
+// ── The chosen year: totals, honours, monthly summary ────────
 
+let selectedYear: YearKey = new Date().getFullYear();
+
+function yearLabel(y: YearKey): string {
+  return y === "all" ? "All time" : String(y);
+}
+
+function renderTotals(activities: Activity[]) {
+  const acts = forYear(activities, selectedYear);
+  const t = totals(acts);
+  document.getElementById("totals-title")!.textContent = `Totals · ${yearLabel(selectedYear)}`;
   document.getElementById("ytd-cards")!.innerHTML = card([
-    ["Activities", String(ytd.length), "accent"],
-    ["Total Distance", `${totalDist.toFixed(0)} km`, "good"],
-    ["Total Time", formatDuration(totalTime), "accent"],
-    ["Running Distance", `${runDist.toFixed(0)} km`, "good"],
-    ["Total Load", String(Math.round(load)), "warn"],
+    ["Activities", String(t.activities), "accent"],
+    ["Total Time", formatDuration(t.seconds), "accent"],
+    ["Running", `${t.runKm.toFixed(0)} km`, "good"],
+    ["Cycling", t.rideSeconds ? formatDuration(t.rideSeconds) : "--", "warn"],
+    ["Swimming", `${t.swimKm.toFixed(1)} km`, "accent"],
+    ["Strength", `${t.strength} sessions`, "warn"],
+    ["Total Load", String(Math.round(t.load)), "good"],
   ]);
+  const year = selectedYear;
+  const thisYear = year === new Date().getFullYear();
+  const first = t.firstDay;
+  const startsLate = !!first && year !== "all" && first.slice(5, 7) !== "01";
+  document.getElementById("totals-note")!.textContent = !t.activities
+    ? "Nothing logged in this year yet."
+    : thisYear
+    ? "So far this year. On 1 January the new year starts here, and this one stays one tap away."
+    : startsLate && first
+    ? `Your Garmin history starts on ${shortDate(new Date(first + "T00:00:00"))} ${first.slice(0, 4)}.`
+    : "";
+}
+
+function renderHonours(activities: Activity[], efforts: BestEffort[], races: Race[]) {
+  const list = honours(selectedYear, activities, efforts, races);
+  document.getElementById("honours-title")!.textContent =
+    selectedYear === "all" ? "Best Ever" : `Best of ${selectedYear}`;
+  const el = document.getElementById("honour-cards")!;
+  if (!list.length) {
+    el.innerHTML = `<p class="chart-note">Nothing here yet for ${yearLabel(selectedYear)}.</p>`;
+    return;
+  }
+  el.innerHTML = list
+    .map((h) => {
+      const inner = `
+        <div class="honour-title">${h.title}</div>
+        <div class="honour-value">${h.value}</div>
+        <div class="pr-meta">${h.detail}${h.date ? ` · ${shortDate(new Date(h.date + "T00:00:00"))} ${h.date.slice(0, 4)}` : ""}</div>`;
+      return h.activityId
+        ? `<a class="stat-card honour-card" href="log.html#${h.activityId}">${inner}</a>`
+        : `<div class="stat-card honour-card">${inner}</div>`;
+    })
+    .join("");
+}
+
+function renderYearSwitch(activities: Activity[], rerender: () => void) {
+  const el = document.getElementById("year-switch")!;
+  const options: YearKey[] = [...yearsIn(activities), "all"];
+  el.innerHTML = options
+    .map(
+      (y) =>
+        `<button type="button" class="year-pill${y === selectedYear ? " active" : ""}" data-year="${y}">${yearLabel(y)}</button>`
+    )
+    .join("");
+  el.querySelectorAll<HTMLButtonElement>(".year-pill").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const v = btn.dataset.year!;
+      selectedYear = v === "all" ? "all" : Number(v);
+      el.querySelectorAll(".year-pill").forEach((b) => b.classList.toggle("active", b === btn));
+      rerender();
+    })
+  );
+}
+
+function renderYearOverYear(activities: Activity[], efforts: BestEffort[]) {
+  const years = yearsIn(activities).filter((y) => forYear(activities, y).length);
+  const rows = yearOverYear(years, activities, efforts);
+  const head = years
+    .map((y) => {
+      const first = totals(forYear(activities, y)).firstDay;
+      const late = first && !first.startsWith(`${y}-01`);
+      const partial = y === new Date().getFullYear() ? "so far" : late ? `from ${shortDate(new Date(first + "T00:00:00"))}` : "";
+      return `<th>${y}${partial ? `<span class="lab-dim yoy-sub">${partial}</span>` : ""}</th>`;
+    })
+    .join("");
+  document.getElementById("yoy-table")!.innerHTML = `
+    <table class="lab-table yoy-table">
+      <thead><tr><th></th>${head}</tr></thead>
+      <tbody>${rows
+        .map((r) => `<tr><td class="lab-dim">${r.label}</td>${r.values.map((v) => `<td>${v}</td>`).join("")}</tr>`)
+        .join("")}</tbody>
+    </table>`;
 }
 
 function card(rows: [string, string, string][]): string {
@@ -185,7 +272,14 @@ function renderMonthly(activities: Activity[]) {
     monthMap.get(key)!.push(a);
   });
 
-  const months = [...monthMap.keys()].sort().reverse().slice(0, 6).reverse();
+  const keys = [...monthMap.keys()].sort();
+  const months =
+    selectedYear === "all"
+      ? keys.slice(-6)
+      : keys.filter((k) => k.startsWith(`${selectedYear}-`));
+  document.getElementById("monthly-title")!.textContent = `Monthly Summary · ${
+    selectedYear === "all" ? "last 6 months" : selectedYear
+  }`;
 
   document.getElementById("monthly-cards")!.innerHTML = months
     .map((key) => {
@@ -226,76 +320,53 @@ function renderMonthly(activities: Activity[]) {
 // ── Race predictions ─────────────────────────────────────────
 
 // Actual bests: the fastest real run you have logged near each distance.
-function renderPRCards(activities: Activity[]) {
-  const runs = activities.filter((a) => isRun(a) && a.avg_speed > 0);
+// All-time records. Best efforts come from each run's per-second track
+// (cleaned of GPS jumps), so a fast 5 km inside a 10 Miles race counts.
+// Until those have synced, whole runs of about the right length stand in.
+function renderPRCards(activities: Activity[], efforts: BestEffort[]) {
   const el = document.getElementById("pr-cards")!;
+  const note = document.getElementById("pr-note")!;
+  const runs = activities.filter((a) => isRun(a) && a.avg_speed > 0);
+  const dateOf = (iso: string) =>
+    new Date(iso.slice(0, 10) + "T00:00:00").toLocaleDateString("en-BE", { day: "numeric", month: "short", year: "numeric" });
+  const cardFor = (label: string, seconds: number, metres: number, iso: string, id: string | number) => `
+    <a class="stat-card pr-card" href="log.html#${id}">
+      <div class="pr-distance">${label}</div>
+      <div class="pr-time">${formatDuration(seconds)}</div>
+      <div class="pr-meta">${formatDuration((seconds / metres) * 1000)} /km · ${dateOf(iso)}</div>
+    </a>`;
 
-  if (!runs.length) {
-    el.innerHTML = `<div class="stat-card pr-card"><div class="pr-distance">--</div><div class="pr-time">No runs yet</div></div>`;
-    return;
+  const best = bestEffortsIn(efforts, "all");
+  let cards: string[];
+  if (best.size) {
+    cards = EFFORTS.filter(({ m }) => best.has(m)).map(({ m, label }) => {
+      const e = best.get(m)!;
+      return cardFor(label, e.seconds, m, e.start_time, e.activity_id);
+    });
+    const synced = activities.filter((a) => isRun(a) && a.streams_fetched).length;
+    note.textContent =
+      `Your fastest stretch over each distance inside any run, from Garmin's per-second data with GPS jumps filtered out.` +
+      (synced < runs.length ? ` ${synced} of ${runs.length} runs synced so far; older ones are still coming in.` : "");
+  } else {
+    cards = BEST_EFFORTS.flatMap(({ label, km }) => {
+      const window = runs.filter((a) => a.distance_km >= km * 0.98 && a.distance_km <= km * 1.08);
+      if (!window.length) return [];
+      const run = window.reduce((b, a) => (a.avg_speed > b.avg_speed ? a : b));
+      return [cardFor(label, run.duration_sec, run.distance_km * 1000, run.start_time, run.id)];
+    });
+    note.textContent = "Whole runs of about each distance, until your runs' per-second data has synced.";
   }
 
-  const dateOf = (a: Activity) =>
-    new Date(a.start_time).toLocaleDateString("en-BE", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-
-  const effortCards = BEST_EFFORTS.map(({ label, km }) => {
-    // The card shows the run's real elapsed time, so the run has to actually
-    // be that distance — a 12 km run is not a 10K result.
-    const window = runs.filter(
-      (a) => a.distance_km >= km * 0.98 && a.distance_km <= km * 1.08
-    );
-    if (!window.length) {
-      return `
-        <div class="stat-card pr-card">
-          <div class="pr-distance">${label}</div>
-          <div class="pr-time">--</div>
-          <div class="pr-meta">no run at this distance yet</div>
-        </div>`;
-    }
-    const best = window.reduce((b, a) => (a.avg_speed > b.avg_speed ? a : b));
-    return `
-      <div class="stat-card pr-card">
-        <div class="pr-distance">${label}</div>
-        <div class="pr-time">${formatDuration(best.duration_sec)}</div>
-        <div class="pr-meta">${best.distance_km.toFixed(2)} km · ${formatPace(
-      best.avg_speed
-    )} · ${dateOf(best)}</div>
-      </div>`;
-  }).join("");
-
-  const longestRun = runs.reduce((b, a) => (a.distance_km > b.distance_km ? a : b));
-  const fastestRun = runs.reduce((b, a) => (a.avg_speed > b.avg_speed ? a : b));
-  const longestTime = activities.reduce(
-    (b, a) => (a.duration_sec > b.duration_sec ? a : b),
-    activities[0]
-  );
-
-  el.innerHTML =
-    effortCards +
-    `
-    <div class="stat-card pr-card">
-      <div class="pr-distance">Longest Run</div>
-      <div class="pr-time">${longestRun.distance_km.toFixed(1)} km</div>
-      <div class="pr-meta">${formatPace(longestRun.avg_speed)} · ${dateOf(longestRun)}</div>
-    </div>
-    <div class="stat-card pr-card">
-      <div class="pr-distance">Fastest Pace</div>
-      <div class="pr-time">${formatPace(fastestRun.avg_speed)}</div>
-      <div class="pr-meta">${fastestRun.distance_km.toFixed(1)} km · ${dateOf(
-      fastestRun
-    )}</div>
-    </div>
-    <div class="stat-card pr-card">
-      <div class="pr-distance">Longest Session</div>
-      <div class="pr-time">${formatDuration(longestTime.duration_sec)}</div>
-      <div class="pr-meta">${sportConfig(longestTime.type).label} · ${dateOf(
-      longestTime
-    )}</div>
-    </div>`;
+  const longest = runs.filter((a) => !isTreadmill(a)).reduce<Activity | null>((b, a) => (!b || a.distance_km > b.distance_km ? a : b), null);
+  if (longest) {
+    cards.push(`
+      <a class="stat-card pr-card" href="log.html#${longest.id}">
+        <div class="pr-distance">Longest run</div>
+        <div class="pr-time">${longest.distance_km.toFixed(1)} km</div>
+        <div class="pr-meta">${formatDuration(longest.duration_sec)} · ${dateOf(longest.start_time)}</div>
+      </a>`);
+  }
+  el.innerHTML = cards.join("") || `<div class="stat-card pr-card"><div class="pr-time">No runs yet</div></div>`;
 }
 
 // ── Athlete profile ──────────────────────────────────────────
@@ -940,13 +1011,36 @@ function renderZoneTimeChart(activities: Activity[], laps: Lap[]) {
 
 // ── Main ─────────────────────────────────────────────────────
 
+// The races in the plan, by date, for the year's honours.
+function planRaces(): Race[] {
+  const out: Race[] = [];
+  (planData as { MainPlan: TrainingWeek[] }).MainPlan.forEach((row) => {
+    const start = parsePlanDate(row["Week Start"]);
+    if (!start) return;
+    DAY_KEYS.forEach((k, i) => {
+      const w = parseWorkout(row[k]);
+      if (w.isRace) out.push({ name: raceName(w.raw), date: isoDay(addDays(start, i)) });
+    });
+  });
+  return out;
+}
+
 async function main() {
   try {
-    // Laps are optional: without them the zone chart uses run averages.
-    const [activities, laps] = await Promise.all([loadActivities(), loadLaps()]);
+    // Laps and best efforts are optional: without them the page shows less.
+    const [activities, laps, efforts] = await Promise.all([loadActivities(), loadLaps(), loadBestEfforts()]);
+    const races = planRaces();
 
-    renderYTD(activities);
-    renderPRCards(activities);
+    // The sections that follow the year switch.
+    const renderYear = () => {
+      renderTotals(activities);
+      renderHonours(activities, efforts, races);
+      renderMonthly(activities);
+    };
+    renderYearSwitch(activities, renderYear);
+    renderYear();
+    renderPRCards(activities, efforts);
+    renderYearOverYear(activities, efforts);
     renderAthlete(activities);
     renderLab();
     renderConsistency(activities);
@@ -957,7 +1051,6 @@ async function main() {
     renderPredictionCards(activities);
     renderEasyPaceChart(activities);
     renderZoneTimeChart(activities, laps);
-    renderMonthly(activities);
   } catch (err) {
     const el = document.getElementById("status-container");
     if (el)

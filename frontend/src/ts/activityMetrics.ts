@@ -19,7 +19,32 @@ export interface Activity {
   norm_power?: number | null;
   max20_power?: number | null; // best 20 minutes
   laps_fetched?: boolean | null;
+  streams_fetched?: boolean | null;
   raw_type?: string; // Garmin's type before normalising, set on load
+}
+
+// A run over time, one point about every 5 s: elapsed seconds, metres,
+// the watch's speed (m/s) and heart rate. Gaps are null.
+export interface RunStreams {
+  t: number[];
+  d: number[];
+  v: (number | null)[];
+  hr: (number | null)[];
+}
+
+// The fastest time over a set distance inside one run.
+export interface BestEffort {
+  activity_id: string | number;
+  distance_m: number;
+  seconds: number;
+  start_time: string;
+}
+
+export interface SyncStatus {
+  last_ok: string | null;
+  last_full: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
 }
 
 // One lap (a split) of a run, as Garmin recorded it: every km by default,

@@ -1,8 +1,10 @@
 .home-date {
   font-size: 0.85rem;
   color: var(--text-dim);
-  margin-bottom: 1.1rem;
+  margin-bottom: 0.2rem;
 }
+.home-sync { font-size: 0.74rem; color: var(--text-faint); margin-bottom: 1.1rem; min-height: 1em; }
+.home-sync.is-failing { color: var(--bad); }
 
 .home-note {
   font-size: 0.76rem;

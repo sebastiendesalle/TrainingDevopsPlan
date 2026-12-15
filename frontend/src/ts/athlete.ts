@@ -23,6 +23,13 @@ export const LAB_TEST = {
   aerobicGoalPct: 80, // the coach's target: AeT at ~80% of max speed
 };
 
+// Outdoors your heart rate runs lower than in the lab at the same pace:
+// 5:00 /km gave 176 bpm on the treadmill (18 °C, no air moving, 5-minute
+// steps) and 166–170 outdoors, both before the test (17 Nov) and after it
+// (8, 11 and 15 Dec). So quality is run by pace, and the app shows what
+// heart rate to expect outdoors for a pace-led session.
+export const OUTDOOR_HR_OFFSET = 9;
+
 // Percent of the test's top speed, the way the lab reports thresholds.
 export function pctOfMaxSpeed(kmh: number): number {
   return (kmh / LAB_TEST.max.kmh) * 100;

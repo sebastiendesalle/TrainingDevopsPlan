@@ -37,7 +37,7 @@ export const DISCIPLINES: Record<Discipline, DisciplineMeta> = {
 
 // What a pace is for. Interval and last-km paces only cover part of a run,
 // so they must never be read as the pace of the whole run.
-export type PaceRole = "interval" | "finish" | "whole" | "brick" | "race" | "swim";
+export type PaceRole = "interval" | "block" | "finish" | "whole" | "brick" | "race" | "swim";
 
 export interface PaceTarget {
   lo: string;
@@ -187,6 +187,8 @@ const STRIDE_RE = /(\d+)\s*x\s*(?:(\d+)\s*s\s*)?strides/gi;
 const STRIDE_EVERY_RE = /(\d+)\s*s\s+strides?\s+every\s+km/i;
 // A continuous block in a zone: "30 min @ Z3".
 const BLOCK_RE = /(\d+)\s*min\s*@\s*Z([1-5])(?:\s+(easy|steady))?\b/i;
+// ...or at a pace, which is how quality is run now: "25 min @ 5:25-5:40 /km".
+const BLOCK_PACE_RE = new RegExp(String.raw`(\d+)\s*min\s*@\s*` + PACE_SRC, "i");
 // A faster finish: "last 8 km @ 6:00-6:15 /km".
 const FINISH_RE = new RegExp(String.raw`last\s+(\d+(?:\.\d+)?)\s*km\s*@\s*` + PACE_SRC, "i");
 const ZONE_TOKEN_RE = /\bZ([1-5])(?:\s+(easy|steady))?\b/i;
@@ -474,12 +476,26 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
     : undefined;
   if (finishMatch) rest = rest.replace(finishMatch[0], " ");
 
+  const blockPaceMatch = rest.match(BLOCK_PACE_RE);
+  if (blockPaceMatch) rest = rest.replace(blockPaceMatch[0], " ");
+
   const wholePaces = extractPaces(rest, isBrick ? "brick" : "whole", isBrick ? "Brick run" : "Run");
   const whole = wholePaces.find((p) => p.unit === "km");
 
   const blockMatch = text.match(BLOCK_RE);
-  const block = blockMatch
-    ? { minutes: parseInt(blockMatch[1], 10), zones: zonesFromToken(blockMatch[2], blockMatch[3]) }
+  const blockPace: PaceTarget | undefined = blockPaceMatch
+    ? {
+        lo: blockPaceMatch[2],
+        hi: blockPaceMatch[3],
+        unit: "km",
+        role: "block",
+        label: `${blockPaceMatch[1]} min block`,
+      }
+    : undefined;
+  const block = blockPaceMatch
+    ? { minutes: parseInt(blockPaceMatch[1], 10), zones: zonesOfPace(blockPace!), pace: blockPace }
+    : blockMatch
+    ? { minutes: parseInt(blockMatch[1], 10), zones: zonesFromToken(blockMatch[2], blockMatch[3]), pace: undefined }
     : undefined;
 
   const tokenText = blockMatch ? text.replace(blockMatch[0], " ") : text;
@@ -502,6 +518,7 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
       label: `${block.minutes} min block`,
       zones: block.zones,
       main: true,
+      pace: block.pace,
       note: every ? every.tag : undefined,
     });
     hr.push({ label: "Warm-up and cool-down", zones: easy, main: false });
@@ -531,7 +548,7 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
     });
     if (block) {
       mainMin += block.minutes;
-      mainKm += (block.minutes * 60) / typicalPace(block.zones);
+      mainKm += (block.minutes * 60) / (block.pace ? paceMid(block.pace) : typicalPace(block.zones));
     }
     const jogKm = (jogMin * 60) / zoneTypicalPace(runZoneByKey("1"));
     const restKm = Math.max(0, distanceKm - mainKm - jogKm);
@@ -547,7 +564,7 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
       .map((i) => `${formatInterval(i)} @ ${paceText(i.pace!)}`)
       .join(", ");
   } else if (block) {
-    key = `${block.minutes} min block`;
+    key = block.pace ? `${block.minutes} min @ ${paceText(block.pace)}` : `${block.minutes} min block`;
   } else if (finish) {
     key = `last ${finish.label.replace(/^Last /, "")} @ ${paceText(finish)}`;
   } else if (whole) {
@@ -556,7 +573,7 @@ function parseRun(text: string, distanceKm: number, isBrick: boolean): RunParse 
     key = intervals.map(formatInterval).join(", ");
   }
 
-  const paces = [...repPaces, ...(finish ? [finish] : []), ...wholePaces];
+  const paces = [...repPaces, ...(block?.pace ? [block.pace] : []), ...(finish ? [finish] : []), ...wholePaces];
   const paceForKm = whole ? paceMid(whole) : named && named[0].key !== "2a" ? typicalPace(named) : undefined;
 
   const chipZones = repPaces.length

@@ -1,4 +1,4 @@
-import type { Activity, Lap } from "./activityMetrics";
+import type { Activity, BestEffort, Lap, RunStreams, SyncStatus } from "./activityMetrics";
 import { normalizeType } from "./activityMetrics";
 
 // Under 40 bpm isn't a heart rate, it's a missing strap (a virtual ride
@@ -34,4 +34,30 @@ export async function loadLaps(activityId?: string | number): Promise<Lap[]> {
   } catch {
     return [];
   }
+}
+
+// Optional data, like laps: on any error the app simply shows less.
+async function optional<T>(url: string, fallback: T): Promise<T> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return fallback;
+    return ((await res.json()) as T) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// A run's pace and heart rate over time (about every 5 s), or null.
+export function loadStreams(activityId: string | number): Promise<RunStreams | null> {
+  return optional<RunStreams | null>(`/api/streams?activity_id=${encodeURIComponent(String(activityId))}`, null);
+}
+
+// Every run's fastest 1 km, mile, 5 km, ... with the run's date.
+export function loadBestEfforts(): Promise<BestEffort[]> {
+  return optional<BestEffort[]>("/api/best-efforts", []);
+}
+
+// When the Garmin sync last worked, and its last error.
+export function loadSyncStatus(): Promise<SyncStatus | null> {
+  return optional<SyncStatus | null>("/api/status", null);
 }

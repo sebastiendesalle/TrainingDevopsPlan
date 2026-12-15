@@ -61,6 +61,66 @@ app.get("/api/laps", async (req: Request, res: Response) => {
   }
 });
 
+// The worker creates these tables on its first run after a deploy; until
+// then an empty answer is the right one.
+const MISSING_TABLE = "42P01";
+
+// one run's pace and heart rate over time: { t, d, v, hr } arrays
+app.get("/api/streams", async (req: Request, res: Response) => {
+  const id = String(req.query.activity_id ?? "");
+  if (!/^\d+$/.test(id)) {
+    res.status(400).json({ error: "activity_id must be a number" });
+    return;
+  }
+  try {
+    const result = await pool.query("SELECT points FROM activity_streams WHERE activity_id = $1", [id]);
+    res.json(result.rows[0]?.points ?? null);
+  } catch (err: any) {
+    if (err?.code === MISSING_TABLE) {
+      res.json(null);
+      return;
+    }
+    console.error("API: Error querying streams", err);
+    res.status(500).json({ error: "internal server error" });
+  }
+});
+
+// every run's best efforts (fastest 1 km, 5 km, ...), with the run's date
+app.get("/api/best-efforts", async (req: Request, res: Response) => {
+  try {
+    const result = await pool.query(
+      `SELECT e.activity_id, e.distance_m, e.seconds, a.start_time
+         FROM activity_best_efforts e JOIN activities a ON a.id = e.activity_id
+        ORDER BY e.distance_m, e.seconds`
+    );
+    res.json(result.rows);
+  } catch (err: any) {
+    if (err?.code === MISSING_TABLE) {
+      res.json([]);
+      return;
+    }
+    console.error("API: Error querying best efforts", err);
+    res.status(500).json({ error: "internal server error" });
+  }
+});
+
+// when the Garmin sync last worked, and its last error
+app.get("/api/status", async (req: Request, res: Response) => {
+  try {
+    const result = await pool.query(
+      "SELECT last_ok, last_full, last_error, last_error_at FROM sync_status WHERE id = 1"
+    );
+    res.json(result.rows[0] ?? null);
+  } catch (err: any) {
+    if (err?.code === MISSING_TABLE) {
+      res.json(null);
+      return;
+    }
+    console.error("API: Error querying sync status", err);
+    res.status(500).json({ error: "internal server error" });
+  }
+});
+
 // get plan
 app.get("/api/plan", (req: Request, res: Response) => {
   try {

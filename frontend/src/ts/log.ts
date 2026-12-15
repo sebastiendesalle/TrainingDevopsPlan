@@ -37,7 +37,9 @@ import {
   addDays,
 } from "./activityMetrics";
 import { ATHLETE, LAB_TEST, pctOfFtp, powerZoneFor } from "./athlete";
-import { loadActivities, loadLaps } from "./dataSource";
+import { loadActivities, loadLaps, loadStreams } from "./dataSource";
+import { findHardParts, type HardPart } from "./hardParts";
+import { renderRunCharts } from "./runCharts";
 import { planData } from "./planData";
 import {
   DAY_KEYS,
@@ -583,22 +585,103 @@ function lapPace(l: Lap): number {
   return l.avg_speed && l.avg_speed > 0 ? 1000 / l.avg_speed : 0;
 }
 
-async function renderLaps(activity: Activity) {
-  const token = ++lapsToken;
-  const el = document.getElementById("lap-block");
-  if (!el) return;
-  const laps = await loadLaps(activity.id);
-  // Another activity may have been opened while this one loaded.
-  if (token !== lapsToken || !document.body.contains(el)) return;
+// ── A run's detail: pace and HR graphs, hard parts, laps ─────
+//
+// Loaded when the sidebar opens. The graphs and the automatic hard-part
+// check need the per-second track; without it (not synced yet) the laps
+// carry the check, as before.
 
-  if (!laps.length) {
-    el.innerHTML =
-      activity.laps_fetched === false
-        ? `<div class="section-header">Laps</div><p class="drawer-note">This run's laps haven't come in from Garmin yet. They sync a batch an hour, newest runs first.</p>`
-        : "";
-    return;
+let destroyRunCharts: (() => void) | null = null;
+
+interface PlannedQuality {
+  what: string; // "4x4min @ 4:50–5:10 /km"
+  fast: number; // the planned pace range, sec/km
+  slow: number;
+  seconds: number; // one rep, or the block
+  count: number; // reps planned (1 for a block)
+  wide?: boolean; // a whole zone's pace guide, not a set pace
+}
+
+const toSec = (p: string) => p.split(":").reduce((m, x) => m * 60 + Number(x), 0);
+
+// The reps or the block the plan had that day, with their pace.
+function plannedQuality(activity: Activity): PlannedQuality | null {
+  const planned = plannedByDay.get(isoDay(new Date(activity.start_time)));
+  if (!planned) return null;
+  const run = parseWorkout(planned).segments.find((s) => s.run);
+  if (!run?.run) return null;
+  const rep = run.intervals.find((i) => i.pace && i.pace.unit === "km");
+  if (rep?.pace) {
+    const fast = toSec(rep.pace.lo);
+    const slow = toSec(rep.pace.hi ?? rep.pace.lo);
+    const n = parseFloat(rep.amount);
+    const unit = rep.amount.replace(/^[\d.]+/, "");
+    const metres = unit === "km" ? n * 1000 : unit === "m" ? n : 0;
+    const seconds = unit === "min" ? n * 60 : unit === "s" ? n : (metres / 1000) * ((fast + slow) / 2);
+    return { what: `${formatInterval(rep)} @ ${rep.pace.lo}–${rep.pace.hi ?? rep.pace.lo} /km`, fast, slow, seconds, count: rep.reps };
   }
+  const block = run.run.hr.find((t) => /block$/.test(t.label));
+  if (block) {
+    const minutes = parseInt(block.label, 10);
+    if (block.pace) {
+      return {
+        what: `${minutes} min @ ${block.pace.lo}–${block.pace.hi ?? block.pace.lo} /km`,
+        fast: toSec(block.pace.lo),
+        slow: toSec(block.pace.hi ?? block.pace.lo),
+        seconds: minutes * 60,
+        count: 1,
+      };
+    }
+    // Older weeks named a zone ("25 min @ Z3"): use the lab's pace guide for it.
+    const fasts = block.zones.map((z) => z.fast).filter((f) => f > 0);
+    const slows = block.zones.map((z) => z.slow).filter((f) => f > 0);
+    if (fasts.length && slows.length) {
+      const fast = Math.min(...fasts);
+      const slow = Math.max(...slows);
+      return {
+        what: `${minutes} min in ${zonesLabel(block.zones)} (${formatClock(fast)}–${formatClock(slow)} /km in the lab)`,
+        fast,
+        slow,
+        seconds: minutes * 60,
+        count: 1,
+        wide: true,
+      };
+    }
+  }
+  return null;
+}
 
+// The hard parts found in the track, each held against the planned pace.
+function hardPartsBlock(parts: HardPart[], plan: PlannedQuality | null, threshold: number): string {
+  if (!parts.length) return "";
+  const row = (label: string, value: string, note: string, tone = "") =>
+    `<div class="compare-row${tone ? ` tone-${tone}` : ""}"><span class="cl">${label}</span><span class="cv">${value}</span><span class="cn">${note}</span></div>`;
+  const toneOf = (pace: number) =>
+    !plan ? "" : pace >= plan.fast && pace <= plan.slow ? "on" : pace < plan.fast - 5 || pace > plan.slow + 5 ? "off" : "near";
+  const verdict = (pace: number) => {
+    if (!plan) return "";
+    if (pace < plan.fast - 5) return ` · ${Math.round(plan.fast - pace)} s/km faster than planned`;
+    if (pace > plan.slow + 5) return ` · ${Math.round(pace - plan.slow)} s/km slower than planned`;
+    return " · on the planned pace";
+  };
+  const name = plan && plan.count > 1 ? "Rep" : plan ? "Block" : "Hard part";
+  const rows = parts
+    .map((p, i) =>
+      row(
+        `${name}${parts.length > 1 ? ` ${i + 1}` : ""} · ${formatDuration(p.toT - p.fromT)} · ${((p.toD - p.fromD) / 1000).toFixed(2)} km`,
+        `${formatClock(p.pace)} /km`,
+        `HR ${p.hrAvg ?? "--"} → ${p.hrLate ?? "--"} late, max ${p.hrMax ?? "--"}${verdict(p.pace)}`,
+        toneOf(p.pace)
+      )
+    )
+    .join("");
+  const intro = plan
+    ? `Planned: ${plan.what}. Found from the track, no lap button needed.`
+    : `Stretches faster than ${formatClock(threshold)} /km, found from the track.`;
+  return `<p class="drawer-note hp-intro">${intro}</p><div class="compare-list hard-parts">${rows}</div>`;
+}
+
+function lapsTable(laps: Lap[]): string {
   const rows = laps
     .map((l) => {
       const zone = l.avg_hr ? hrZoneFor(l.avg_hr) : null;
@@ -615,14 +698,53 @@ async function renderLaps(activity: Activity) {
       </tr>`;
     })
     .join("");
-
-  el.innerHTML = `
-    <div class="section-header">Laps</div>
-    ${lapCheck(activity, laps)}
-    <div class="lap-wrap"><table class="lap-table">
+  return `<div class="lap-wrap"><table class="lap-table">
       <thead><tr><th>#</th><th>km</th><th>Time</th><th>/km</th><th>HR</th><th>spm</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
+}
+
+async function renderRunDetail(activity: Activity) {
+  const token = ++lapsToken;
+  const el = document.getElementById("run-detail");
+  if (!el) return;
+  const [streams, laps] = await Promise.all([loadStreams(activity.id), loadLaps(activity.id)]);
+  // Another activity may have been opened while this one loaded.
+  if (token !== lapsToken || !document.body.contains(el)) return;
+
+  const parts: string[] = [];
+  const hasTrack = !!streams && streams.t.length > 10;
+  if (hasTrack) {
+    const plan = isTreadmill(activity) ? null : plannedQuality(activity);
+    // Hard means clearly faster than planned (or than steady Z2 without a plan).
+    // A zone's pace guide is already wide, so it gets no extra margin.
+    const margin = !plan || plan.wide ? 0 : plan.count > 1 ? 25 : 20;
+    const threshold = plan ? plan.slow + margin : ZONES.find((z) => z.key === "2b")!.fast;
+    const minSeconds = plan ? plan.seconds * 0.6 : 120;
+    const found = isTreadmill(activity) ? [] : findHardParts(streams!, threshold, minSeconds);
+    parts.push(`<div class="section-header">Pace and heart rate</div>
+      <div id="run-charts" class="run-charts"></div>
+      ${hardPartsBlock(found, plan, threshold)}`);
+    el.innerHTML = parts.join("");
+    destroyRunCharts?.();
+    destroyRunCharts = renderRunCharts(document.getElementById("run-charts")!, streams!, {
+      parts: found,
+      paceBand: plan ? [plan.fast, plan.slow] : undefined,
+    });
+  } else if (activity.streams_fetched === false) {
+    parts.push(`<div class="section-header">Pace and heart rate</div><p class="drawer-note">This run's graphs haven't come in from Garmin yet; they sync a few runs every 10 minutes, newest first.</p>`);
+  }
+
+  if (laps.length) {
+    // With the track there, the laps are a detail; without it they carry the check.
+    parts.push(
+      hasTrack
+        ? `<details class="lap-details"><summary>Laps (${laps.length})</summary>${lapsTable(laps)}</details>`
+        : `<div class="section-header">Laps</div>${lapCheck(activity, laps)}${lapsTable(laps)}`
+    );
+  }
+  if (!hasTrack) el.innerHTML = parts.join("");
+  else el.insertAdjacentHTML("beforeend", parts.slice(1).join(""));
 }
 
 // What the plan asked for that day, held against the laps.
@@ -673,8 +795,26 @@ function lapCheck(activity: Activity, laps: Lap[]): string {
     )}</div><p class="rep-tags">${tags}</p>`;
   }
 
-  // A block in a zone: "25 min @ Z3", read off each lap's heart rate.
+  // A block at a pace ("25 min @ 5:25-5:40 /km"): the laps run near it.
   const block = run.run.hr.find((t) => /block$/.test(t.label));
+  if (block?.pace) {
+    const fast = toSec(block.pace.lo);
+    const slow = toSec(block.pace.hi ?? block.pace.lo);
+    const inBlock = laps.filter((l) => lapPace(l) > 0 && lapPace(l) <= slow + 15);
+    const km = inBlock.reduce((s, l) => s + (l.distance_m ?? 0), 0) / 1000;
+    const sec = inBlock.reduce((s, l) => s + (l.duration_sec ?? 0), 0);
+    const pace = km ? sec / km : 0;
+    return `<div class="compare-list lap-check">${row(
+      `${block.label} · ${block.pace.lo}–${block.pace.hi ?? block.pace.lo} /km`,
+      inBlock.length ? `${formatDuration(sec)} at ${formatClock(pace)} /km` : "not found",
+      inBlock.length
+        ? `${inBlock.length} laps · ${km.toFixed(1)} km${
+            pace < fast - 5 ? ` · ${Math.round(fast - pace)} s/km faster than planned` : pace > slow + 5 ? " · slower than planned" : " · on the planned pace"
+          }`
+        : "no lap near the planned pace"
+    )}</div>`;
+  }
+  // A block in a zone: "25 min @ Z3", read off each lap's heart rate.
   if (block) {
     const lo = Math.min(...block.zones.map((z) => z.lo));
     const hi = Math.max(...block.zones.map((z) => z.hi));
@@ -762,7 +902,7 @@ function openDrawer(activity: Activity) {
     ${metricGrid(activity)}
     ${hrZoneBlock(activity)}
     ${powerBlock(activity)}
-    ${type === "running" ? `<div id="lap-block"></div>` : ""}
+    ${type === "running" ? `<div id="run-detail"></div>` : ""}
     ${plannedBlock(activity)}
     ${comparisonRows(activity)}
     ${
@@ -785,7 +925,9 @@ function openDrawer(activity: Activity) {
   } ${weekPeers.length === 1 ? "activity" : "activities"}).</p>
   `;
 
-  if (type === "running") void renderLaps(activity);
+  destroyRunCharts?.();
+  destroyRunCharts = null;
+  if (type === "running") void renderRunDetail(activity);
   if (byZone) renderZonePaceChart(activity);
   else if (!treadmill) renderComparisonChart(activity);
 
@@ -1186,6 +1328,8 @@ function closeDrawer() {
   drawer.setAttribute("aria-hidden", "true");
   drawerBackdrop.classList.add("hidden");
   drawerChart?.destroy();
+  destroyRunCharts?.();
+  destroyRunCharts = null;
   drawerChart = null;
   drawerHideTimer = window.setTimeout(() => drawer.classList.add("hidden"), 200);
 }

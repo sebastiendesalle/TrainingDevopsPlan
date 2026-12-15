@@ -190,6 +190,38 @@
   vertical-align: 0.05em;
 }
 
+/* Year switch: the year every "this year" section shows */
+.year-switch { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0 0.2rem; }
+.year-pill {
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 0.3rem 0.9rem;
+  cursor: pointer;
+}
+.year-pill:hover { background-color: var(--surface-hover); }
+.year-pill.active { color: #fff; background-color: var(--accent); border-color: var(--accent); }
+
+/* Honours and records: cards that open the activity */
+a.stat-card { color: inherit; text-decoration: none; }
+a.stat-card:hover { border-color: var(--border-strong); background-color: var(--surface-hover); }
+.honour-card { min-width: 150px; border-top-color: var(--warn); }
+.honour-title {
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 0.3rem;
+}
+.honour-value { font-size: 1.25rem; font-weight: 700; color: var(--warn); margin-bottom: 0.2rem; }
+
+.yoy-table td:not(:first-child), .yoy-table th:not(:first-child) { text-align: right; }
+.yoy-sub { display: block; font-weight: 400; text-transform: none; letter-spacing: 0; }
+
 /* Two-up layout */
 .split-2 {
   display: grid;

@@ -23,6 +23,7 @@ import { planDayExtra } from "./strengthView";
 import {
   ATHLETE,
   LAB_TEST,
+  OUTDOOR_HR_OFFSET,
   RUN_ZONES,
   pctOfFtp,
   powerZoneFor,
@@ -557,10 +558,14 @@ function runTargetRows(seg: Segment): string[] {
       // The pace leads; the zones say what that pace means for heart rate.
       const p = t.pace;
       const notes = [zoneValue(t.zones)];
-      if (p.role === "interval") {
-        if (run.jogMin) notes.push(`${run.jogMin} min jog between`);
-        notes.push("HR lags in short reps, so run these by pace");
+      if (p.role === "interval" || p.role === "block") {
+        // The lab's heart rates read high for fast outdoor running.
+        const lo = Math.min(...t.zones.map((z) => z.lo)) - OUTDOOR_HR_OFFSET;
+        const hi = Math.max(...t.zones.map((z) => z.hi)) - OUTDOOR_HR_OFFSET;
+        notes.push(`outdoors expect about ${lo}–${hi} bpm; run it by pace`);
       }
+      if (p.role === "interval" && run.jogMin) notes.push(`${run.jogMin} min jog between`);
+      if (p.role === "block" && t.note) notes.push(t.note);
       // Only a whole-run pace implies a finish time.
       if (p.role === "whole" && seg.distanceKm > 0) {
         const lo = paceToSeconds(p.lo) * seg.distanceKm;
@@ -574,6 +579,8 @@ function runTargetRows(seg: Segment): string[] {
       const label =
         p.role === "interval"
           ? `Interval pace · ${p.label.replace(/^Intervals /, "")}`
+          : p.role === "block"
+          ? `Block pace · ${p.label.replace(/ block$/, "")}`
           : p.role === "brick"
           ? "Brick run pace"
           : p.role === "race"
