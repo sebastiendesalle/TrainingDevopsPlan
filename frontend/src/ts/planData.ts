@@ -846,7 +846,7 @@ export const planData = {
       Wed: "Recovery Run 30 min (Z1)",
       Thu: "Strength Day B",
       Fri: "OFF",
-      Sat: "Bike 60 min Easy",
+      Sat: "BIKE FTP TEST, even pacing: 20 min all-out after 20 min warm-up. Start at 220-230 W, hold it for 10 min, push harder only in the last 5. FTP = 0.95 x avg watts",
       Sun: "Long Run 14 km Easy (LSD) + Bands 15 min (optional)",
       "Total Run km": 26,
     },
