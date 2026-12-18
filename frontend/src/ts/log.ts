@@ -36,7 +36,7 @@ import {
   isoDay,
   addDays,
 } from "./activityMetrics";
-import { ATHLETE, LAB_TEST, pctOfFtp, powerZoneFor } from "./athlete";
+import { ATHLETE, ftpTestOn, LAB_TEST, pctOfFtp, powerZoneFor } from "./athlete";
 import { loadActivities, loadLaps, loadStreams } from "./dataSource";
 import { findHardParts, type HardPart } from "./hardParts";
 import { renderRunCharts } from "./runCharts";
@@ -557,14 +557,25 @@ function powerBlock(activity: Activity): string {
     best20 ? row("Best 20 min", `${Math.round(best20)} W`, `${Math.round(pctOfFtp(best20))}% of FTP`) : "",
   ].join("");
 
-  // On the plan's FTP test day, do the test's sum: FTP = 0.95 × best 20 min.
-  const planned = plannedByDay.get(isoDay(new Date(activity.start_time))) ?? "";
-  const test =
-    best20 && /FTP\s+TEST/i.test(planned)
-      ? `<p class="ftp-result">FTP test: 0.95 × ${Math.round(best20)} W = <b>${Math.round(
-          best20 * 0.95
-        )} W</b>. The app uses ${ATHLETE.ftpWatts} W, so its zones and watt targets change once the new FTP goes in.</p>`
-      : "";
+  // On the plan's FTP test day: the recorded result if the test has been
+  // worked out (see FTP_TESTS), else the test's sum, FTP = 0.95 × best
+  // 20 min, which only holds if all 20 minutes were ridden evenly.
+  const day = isoDay(new Date(activity.start_time));
+  const planned = plannedByDay.get(day) ?? "";
+  const recorded = ftpTestOn(day);
+  const inUse = (w: number) =>
+    w === ATHLETE.ftpWatts ? "The app uses it." : `The app uses ${ATHLETE.ftpWatts} W.`;
+  let test = "";
+  if (recorded) {
+    test = `<p class="ftp-result">FTP test: ${recorded.minutes} min all-out at ${recorded.watts} W → <b>FTP ${
+      recorded.ftp
+    } W</b> (${recorded.note}). ${inUse(recorded.ftp)}</p>`;
+  } else if (best20 && /FTP\s+TEST/i.test(planned)) {
+    const ftp = Math.round(best20 * 0.95);
+    test = `<p class="ftp-result">FTP test: 0.95 × ${Math.round(best20)} W = <b>${ftp} W</b>, if you rode the full 20 minutes evenly. ${inUse(
+      ftp
+    )}</p>`;
+  }
 
   return `
     <div class="section-header">Power · FTP ${ATHLETE.ftpWatts} W</div>

@@ -50,6 +50,8 @@ import {
   SPEED_ONLY_ZONES,
   wattsPerKg,
   ftpRating,
+  ftpTestOn,
+  FTP_TESTS,
   pctOfMaxSpeed,
   impactPerKm,
   leftRightPct,
@@ -392,19 +394,25 @@ function renderAthlete(activities: Activity[]) {
         testDays.has(isoDay(new Date(a.start_time)))
     )
     .sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime())[0];
+  // A worked-out test (FTP_TESTS) beats the sum; a test ride newer than
+  // the last worked-out one shows the sum, which assumes an even 20 minutes.
   const best20 = test?.max20_power ?? 0;
+  const testDay = test ? isoDay(new Date(test.start_time)) : "";
+  const latest = FTP_TESTS[FTP_TESTS.length - 1];
+  const recorded = (test && ftpTestOn(testDay)) ?? (latest && (!test || latest.date > testDay) ? latest : undefined);
+  const testLine = recorded
+    ? `test ${shortDate(new Date(recorded.date))}: ${recorded.minutes} min at ${recorded.watts} W`
+    : best20
+      ? `test ${shortDate(new Date(test!.start_time))}: 0.95 × ${Math.round(best20)} W = ${Math.round(
+          best20 * 0.95
+        )} W if held 20 min`
+      : "";
 
   document.getElementById("athlete-cards")!.innerHTML = `
     <div class="stat-card accent-warn">
       <div class="stat-label">Cycling FTP</div>
       <div class="stat-value">${ATHLETE.ftpWatts} W</div>
-      ${
-        best20
-          ? `<div class="pr-meta">test ${shortDate(new Date(test!.start_time))}: 0.95 × ${Math.round(
-              best20
-            )} W = ${Math.round(best20 * 0.95)} W</div>`
-          : ""
-      }
+      ${testLine ? `<div class="pr-meta">${testLine}</div>` : ""}
     </div>
     <div class="stat-card">
       <div class="stat-label">Power to weight</div>

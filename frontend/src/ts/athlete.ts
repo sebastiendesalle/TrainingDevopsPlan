@@ -6,8 +6,37 @@ export const ATHLETE = {
   maxHr: 194, // lab test, 2 Dec 2026 (reached at 14.5 km/h)
   restHr: 47, // Garmin, usually 45–49
   weightKg: 82, // lab test, 2 Dec 2026
-  ftpWatts: 238, // Garmin cycling FTP, 2 Jul
+  ftpWatts: 220, // FTP test, 17 Dec 2026 (see FTP_TESTS); was 238, Garmin's estimate from 2 Jul
 };
+
+// ── Cycling FTP tests ────────────────────────────────────────
+// The plan's test is 20 min all-out, FTP = 0.95 × average. When a test
+// doesn't go to script (started too hard, stopped early), Garmin's "best
+// 20 min" picks up warm-up minutes and the sum comes out too low, so the
+// result is worked out from the real effort and recorded here. Newest last;
+// ATHLETE.ftpWatts follows the newest.
+
+export interface FtpTest {
+  date: string; // YYYY-MM-DD, the ride's day
+  minutes: number; // how long the all-out effort really lasted
+  watts: number; // its average power
+  ftp: number; // the FTP it gives
+  note: string;
+}
+
+export const FTP_TESTS: FtpTest[] = [
+  {
+    date: "2026-12-17",
+    minutes: 15,
+    watts: 239,
+    ftp: 220,
+    note: "went out at 306 W and held 15 of the 20 minutes; 15 min is about 7% above FTP",
+  },
+];
+
+export function ftpTestOn(day: string): FtpTest | undefined {
+  return FTP_TESTS.find((t) => t.date === day);
+}
 
 // ── Running lab test ─────────────────────────────────────────
 // Lactate step test (7 km/h, +1.5 km/h every 5 min, to exhaustion) and
